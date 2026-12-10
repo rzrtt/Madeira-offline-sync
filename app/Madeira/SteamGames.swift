@@ -1334,6 +1334,7 @@ struct SteamCloudQuitRow: View {
                           systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
                 case .failed(let message):
                     Text("Not uploaded, Madeira stays open: \(message)").font(.callout).foregroundStyle(.orange)
+                    closeKeepingSaves
                 case .conflict(let count):
                     Text("Not uploaded: \(count) save\(count == 1 ? " was" : "s were") also changed in Steam Cloud, by another device or with no record of a sync here. Uploading would replace the cloud's \(count == 1 ? "copy" : "copies").")
                         .font(.callout).foregroundStyle(.orange)
@@ -1342,12 +1343,26 @@ struct SteamCloudQuitRow: View {
                             Button("Replace the cloud saves", role: .destructive) { run(replaceCloud: true) }
                             Button("Cancel", role: .cancel) { }
                         } message: { Text("The saves in Steam Cloud are overwritten for every device. Their current copies are saved first, in Files › Madeira › Steam Cloud Backups.") }
+                    closeKeepingSaves
                 case nil:
                     EmptyView()
                 }
                 Text("Save in the game first. Uploads this game's saves to Steam Cloud, then closes Madeira; Steam in this session is signed out when the upload starts.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// Offline play (docs/OFFLINE_SYNC.md): the upload did not happen (no connection, say),
+    /// and the saves wait on this device for the next Sync, which uploads them or asks.
+    @ViewBuilder private var closeKeepingSaves: some View {
+        if SteamOfflineSync.enabled {
+            Button("Close Madeira, upload at the next sync", systemImage: "xmark.circle") {
+                LogStore.shared.log("[steam-offline] app=\(appID) closing Madeira without the upload; the saves wait for the next sync")
+                exit(0)
+            }
+            Text("The saves stay on this device. Game details › Offline play › Sync uploads them later; a save that changed in Steam Cloud too is never replaced without asking.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -1772,5 +1787,146 @@ struct SteamEntrySection: View {
             entry.steamProgramSource = nil
         }
         LogStore.shared.log("[steam-start] app=\(appID) launch-entries=\(options.count) programs=\(found.count) source=\(entry.steamProgramSource ?? "none")")
+    }
+}
+
+// MARK: - Game details: Offline play (docs/OFFLINE_SYNC.md)
+
+/// Game details › Offline play, for a Steam game Madeira Dock starts. Sync works over
+/// the app's own Steam connection (no JIT, no Wine; any network or VPN that reaches
+/// Steam): it syncs the game's Steam Cloud saves and keeps its launch configuration
+/// (SteamOwnedLibrary.offlineSync). After a Sync that left nothing to do, Play starts
+/// without a Steam Cloud check. Play online starts Valve's client online after a VPN
+/// switch (SteamOnlineStart): only that saves Steam's offline sign-in.
+struct SteamOfflineSyncSection: View {
+    let appID: Int
+    /// Play, as an online start.
+    let playOnline: () -> Void
+    @ObservedObject private var sync = SteamOfflineSync.shared
+    @ObservedObject private var steam = SteamOwnedLibrary.shared
+    /// Steam's offline sign-in (DockOffline), read again when the host reports it.
+    @State private var offlineSaved = DockOffline.accountSaved
+    @State private var preparedOnline = false
+
+    private static func when(_ date: Date) -> String { date.formatted(.relative(presentation: .named)) }
+    private static func saves(_ count: Int) -> String { "\(count) save\(count == 1 ? "" : "s")" }
+
+    var body: some View {
+        Section {
+            rows
+        } header: {
+            Text("Offline play")
+        } footer: {
+            Text("Sync needs no JIT: connect any VPN that reaches Steam, tap Sync, then switch back to LocalDevVPN and play. After a sync with nothing left to do, Play starts without checking Steam Cloud, and saves you make offline are uploaded by the next sync. Steam saves its offline sign-in only when a game starts online: Play online enables JIT first, then waits while you switch your VPN.")
+        }
+        .task { preparedOnline = MadeiraDock.games(drive: MadeiraDock.drive).first { $0.id == appID }?.customExecutables ?? false }
+        .onReceive(NotificationCenter.default.publisher(for: DockOffline.changed)) { _ in offlineSaved = DockOffline.accountSaved }
+    }
+
+    @ViewBuilder private var rows: some View {
+        let record = sync.record(appID)
+        let working = sync.working[appID]
+        let steamReady: Bool = { if case .ready = DockOffline.mark(appID, preparedOnline: preparedOnline) { return true } else { return false } }()
+        let savesReady = !SteamOwnedLibrary.cloudEnabled || record?.ready == true
+        let ready = savesReady && (!DockOffline.enabled || steamReady)
+        Label(ready ? "Ready to play without a connection" : "Not ready to play without a connection",
+              systemImage: ready ? "checkmark.circle.fill" : "wifi.exclamationmark")
+            .foregroundStyle(ready ? Color.green : Color.orange)
+        if !ready {
+            VStack(alignment: .leading, spacing: 4) {
+                if record?.synced == nil, SteamOwnedLibrary.cloudEnabled { Text("• Sync this game once.") }
+                if let record, record.differ > 0 { Text("• \(Self.saves(record.differ)) differ from Steam Cloud: choose which to keep on the Steam Cloud page, then sync.") }
+                if let record, record.newerInCloud > 0 { Text("• Steam Cloud has \(Self.saves(record.newerInCloud)) this device does not have yet: sync to download them.") }
+                if DockOffline.enabled, !steamReady {
+                    Text(offlineSaved == nil ? "• Steam has no offline sign-in on this device yet: use Play online once."
+                                             : "• Steam prepares this game's program on its first start: use Play online once.")
+                }
+            }.font(.callout).foregroundStyle(.secondary)
+        }
+        if let working {
+            HStack(spacing: 10) { ProgressView(); Text(working).foregroundStyle(.secondary) }
+        }
+        LabeledContent("Last sync", value: record?.tried.map(Self.when) ?? L("Never"))
+        if let problem = record?.problem, working == nil {
+            Text(problem).font(.callout).foregroundStyle(.orange)
+        }
+        if let record, record.pending {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Saves waiting for upload", systemImage: "icloud.and.arrow.up").foregroundStyle(.orange)
+                if let since = record.playedSince { Text("Played \(Self.when(since)), after the last sync.") }
+                if record.newerHere > 0 { Text("\(Self.saves(record.newerHere)) newer on this device than in Steam Cloud.") }
+                if let quit = record.quitProblem { Text("Upload when closing did not finish: \(quit)") }
+                Text("The next sync uploads them. A save that changed in Steam Cloud too is never replaced without asking.")
+            }.font(.callout)
+        }
+        if let until = SteamSignIn.validUntil {
+            let soon = until.timeIntervalSinceNow < 30 * 86_400
+            LabeledContent("Steam sign-in valid until", value: until.formatted(date: .abbreviated, time: .omitted))
+                .foregroundStyle(soon ? Color.orange : Color.primary)
+            if soon { Text("Sign in again in Settings › Steam before then, on a network that reaches Steam.").font(.caption).foregroundStyle(.orange) }
+        }
+        Button { Task { await steam.offlineSync(appID) } } label: {
+            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+        }
+        .disabled(working != nil || !steam.signedIn)
+        Button(action: playOnline) {
+            Label("Play online (switch VPN)", systemImage: "network")
+        }
+        .disabled(working != nil)
+    }
+}
+
+// MARK: - Starting screen: Play online
+
+/// The starting screen while an online start waits after JIT (SteamOnlineStart): the
+/// VPN switch, the sync that follows, and the choices when it does not finish.
+struct SteamOnlineStartPanel: View {
+    /// Left-aligned for the landscape starting screen.
+    var leading = false
+    @ObservedObject private var start = SteamOnlineStart.shared
+
+    var body: some View {
+        if let step = start.step {
+            VStack(alignment: leading ? .leading : .center, spacing: 12) {
+                switch step {
+                case .switchVPN:
+                    Text("Switch from LocalDevVPN to a VPN that reaches Steam (or turn the VPN off on a network that does not block Steam). Then tap Continue: Madeira syncs this game's saves and starts Steam online, which saves its offline sign-in.")
+                    buttons {
+                        Button("Continue") { start.proceed() }.buttonStyle(.borderedProminent)
+                        Button("Cancel", role: .cancel) { start.cancel() }.buttonStyle(.bordered).tint(.white)
+                    }
+                case .working(let text):
+                    HStack(spacing: 10) { ProgressView().tint(.white); Text(text) }
+                    Button("Cancel", role: .cancel) { start.cancel() }.buttonStyle(.bordered).tint(.white)
+                case .failed(let message):
+                    Text(message)
+                    buttons {
+                        Button("Try again") { start.proceed() }.buttonStyle(.borderedProminent)
+                        Button("Start without syncing") { start.startAnyway() }.buttonStyle(.bordered).tint(.white)
+                        Button("Cancel", role: .cancel) { start.cancel() }.buttonStyle(.bordered).tint(.white)
+                    }
+                case .conflict(let count):
+                    Text("\(count) save\(count == 1 ? "" : "s") differ\(count == 1 ? "s" : "") between this device and Steam Cloud. Which should this start use? The saves that get replaced are copied first, to Files › Madeira › Steam Cloud Backups.")
+                    VStack(alignment: leading ? .leading : .center, spacing: 8) {
+                        Button("Use the Steam Cloud saves") { start.useCloudSaves() }.buttonStyle(.bordered).tint(.white)
+                        Button("Keep this device's saves (replace the cloud's)") { start.keepDeviceSaves() }.buttonStyle(.bordered).tint(.white)
+                        Button("Start without changing either") { start.startAnyway() }.buttonStyle(.bordered).tint(.white)
+                        Button("Cancel", role: .cancel) { start.cancel() }.buttonStyle(.bordered).tint(.white)
+                    }
+                }
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(leading ? .leading : .center)
+            .frame(maxWidth: 440, alignment: leading ? .leading : .center)
+            .padding(14)
+            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    @ViewBuilder private func buttons<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { content() }
+            VStack(spacing: 8) { content() }
+        }
     }
 }

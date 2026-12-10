@@ -120,7 +120,8 @@ final class MadeiraDockModel: ObservableObject {
                 }
                 // The session starts after the JIT pool is set up; count only once it ran.
                 let running = wine_process_is_running() != 0 || wineserver_is_running() != 0
-                if running { started = true; idle = 0 } else { idle += 1 }
+                // Play online: the time spent waiting for the VPN switch does not count.
+                if running { started = true; idle = 0 } else if SteamOnlineStart.shared.step == nil { idle += 1 }
                 if !started && idle >= 150 {
                     status = "The Dock session did not start. See the log."
                     break

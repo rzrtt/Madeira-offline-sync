@@ -32,6 +32,10 @@ enum SteamSignIn {
 
     static var accountName: String? { credentialsForDock()?.accountName }
 
+    /// Until when the stored sign-in says it is valid (its token's own expiry), for
+    /// Game details › Offline play; nil without a usable sign-in or when it does not say.
+    static var validUntil: Date? { credentialsForDock().flatMap { expiry(of: $0.refreshToken) } }
+
     /// The stored account name and refresh token, or nil when there is no
     /// usable sign-in. A token whose own expiry time has passed counts as
     /// none. Valve still decides whether the token is accepted.

@@ -439,6 +439,7 @@ final class SteamOwnedLibrary: ObservableObject {
     private func clearCaches() {
         cachedAccount = nil
         DockOffline.clear()   // the offline notes belonged to that account
+        SteamOfflineSync.shared.clear()   // and so did the Sync records
         try? FileManager.default.removeItem(at: Self.cacheURL)
         try? FileManager.default.removeItem(at: Self.playtimeURL)
     }
@@ -463,9 +464,11 @@ final class SteamOwnedLibrary: ObservableObject {
             libraryUpdated = Date()
             cachedAccount = Self.accountKey(SteamSignIn.accountName)
             writeCache()
+            noteReach(nil)
             SteamLog.event("[steam-library] owned apps=\(apps.count) windows-installable=\(games.count) dlc=\(ownedDLC.count)")
             await refreshPlaytime()
         } catch {
+            noteReach(error)
             handleSessionError(error, context: "library", report: interactive)
         }
     }
@@ -534,9 +537,11 @@ final class SteamOwnedLibrary: ObservableObject {
                 owned[index].launches = info.launches
                 writeCache()
             }
+            noteReach(nil)
             SteamLog.event("[steam-start] launch configuration app=\(appID) entries=\(info.launches.count)")
             return info.launches
         } catch {
+            noteReach(error)
             handleSessionError(error, context: "start", report: false)
             return nil
         }
@@ -572,9 +577,11 @@ final class SteamOwnedLibrary: ObservableObject {
             playtime = parsed
             try? FileManager.default.createDirectory(at: Self.supportFolder, withIntermediateDirectories: true)
             try? JSONEncoder().encode(parsed).write(to: Self.playtimeURL, options: .atomic)
+            noteReach(nil)
             SteamLog.event("[steam-playtime] apps=\(parsed.count)")
             await auditCloudSaves()
         } catch {
+            noteReach(error)
             SteamLog.event("[steam-playtime] unavailable reason=\(Self.reason(error))")
         }
     }
@@ -795,7 +802,7 @@ final class SteamOwnedLibrary: ObservableObject {
                     remoteCacheOffLogged = true
                     SteamLog.event("[steam-cloud] remotecache off (MADEIRA_STEAM_CLOUD_REMOTECACHE=0)")
                 }
-            } else if !inSession, let written = SteamRemoteCache.write(appID: appID, audit: audit, paths: paths) {
+            } else if !inSession || preStartWindow, let written = SteamRemoteCache.write(appID: appID, audit: audit, paths: paths) {
                 SteamLog.event("[steam-cloud] app=\(appID) remotecache synced=\(written.synced) device-only=\(written.local) dropped=\(written.dropped) change=\(audit.changeNumber)")
             }
             let plan = SteamCloudPlan.make(audit: audit, baseline: baseline(appID))
@@ -805,33 +812,41 @@ final class SteamOwnedLibrary: ObservableObject {
             let roots = Set(saveFiles.map(\.root)).sorted().joined(separator: ",")
             SteamLog.event("[steam-cloud] app=\(appID) \(audit.summary) patterns=\(saveFiles.count) roots=\(roots.isEmpty ? "-" : roots) overrides=\(context.info.rootOverrides.count) | plan download=\(plan.download.count) upload=\(plan.upload.count) ask=\(plan.conflicts.count)")
             if let elsewhere = result.1 { SteamLog.event("[steam-cloud] app=\(appID) saves-found-elsewhere=\(elsewhere == "(not found)" ? 0 : 1)") }
+            noteReach(nil)
+            SteamOfflineSync.shared.compared(appID, plan: plan)
             return plan
         } catch {
             state.phase = .failed(SteamSignIn.message(error)); cloud[appID] = state
             SteamLog.event("[steam-cloud] app=\(appID) failed reason=\(Self.reason(error))")
+            noteReach(error)
             return nil
         }
     }
 
     /// Compares, then copies what changed on one side only: new and changed
     /// cloud saves come down, new and changed device saves go up. Saves that
-    /// need a choice are left for the game's page.
-    func syncCloud(_ appID: Int) async {
-        guard !cloudBusy.contains(appID) else { return }
+    /// need a choice are left for the game's page. Returns the last comparison
+    /// (nil when none could be made).
+    @discardableResult
+    func syncCloud(_ appID: Int) async -> SteamCloudPlan? {
+        guard !cloudBusy.contains(appID) else { return nil }
         cloudBusy.insert(appID)
         defer { cloudBusy.remove(appID) }
-        guard let plan = await checkCloud(appID), Self.cloudAutomatic else { return }
+        guard let plan = await checkCloud(appID) else { return nil }
+        guard Self.cloudAutomatic else { return plan }
         var changed = false
         if !plan.download.isEmpty { changed = await download(appID, plan.download) || changed }
-        if !plan.upload.isEmpty, !inSession { changed = await upload(appID, plan.upload) || changed }
-        if changed { await checkCloud(appID) }
+        if !plan.upload.isEmpty, !inSession || preStartWindow { changed = await upload(appID, plan.upload) || changed }
+        if changed { return await checkCloud(appID) }
+        return plan
     }
 
     /// The user's choice for the saves that differ: the cloud's replace the
     /// device's (which are backed up first), or the device's replace the cloud's.
-    func resolveCloud(_ appID: Int, useCloud: Bool) async {
-        guard Self.cloudEnabled, !cloudBusy.contains(appID), let state = cloud[appID], state.phase == .ready, !state.conflicts.isEmpty else { return }
-        guard !deleting.contains(appID), GameMover.shared.moving == nil else { return }
+    @discardableResult
+    func resolveCloud(_ appID: Int, useCloud: Bool) async -> SteamCloudPlan? {
+        guard Self.cloudEnabled, !cloudBusy.contains(appID), let state = cloud[appID], state.phase == .ready, !state.conflicts.isEmpty else { return nil }
+        guard !deleting.contains(appID), GameMover.shared.moving == nil else { return nil }
         cloudBusy.insert(appID)
         defer { cloudBusy.remove(appID) }
         SteamLog.event("[steam-cloud] app=\(appID) choice=\(useCloud ? "cloud" : "device") files=\(state.conflicts.count)")
@@ -845,14 +860,14 @@ final class SteamOwnedLibrary: ObservableObject {
             let present = state.conflicts.filter { $0.kind != .cloudOnly }
             if !present.isEmpty { _ = await upload(appID, present) }
         }
-        await checkCloud(appID)
+        return await checkCloud(appID)
     }
 
     /// Downloads the given cloud files into the prefix. Each is checked
     /// against Steam's checksum before anything is written, and a file it
     /// replaces is backed up first. Returns whether any file arrived.
     private func download(_ appID: Int, _ wanted: [SteamCloudEntry]) async -> Bool {
-        guard Self.cloudEnabled, signedIn, !inSession, var state = cloud[appID], !wanted.isEmpty else { return false }
+        guard Self.cloudEnabled, signedIn, !inSession || preStartWindow, var state = cloud[appID], !wanted.isEmpty else { return false }
         state.phase = .downloading(done: 0, of: wanted.count); state.problem = nil; cloud[appID] = state
         let backup = Self.cloudBackup(appID).appendingPathComponent("device", isDirectory: true)
         var done = 0, backedUp = 0
@@ -860,7 +875,7 @@ final class SteamOwnedLibrary: ObservableObject {
         do {
             guard let context = try await cloudContext(appID) else { throw SteamFileError.invalid("This game's save folders could not be found.") }
             for entry in wanted {
-                guard !inSession, Self.cloudEnabled else { throw CancellationError() }
+                guard !inSession || preStartWindow, Self.cloudEnabled else { throw CancellationError() }
                 guard let place = context.paths.location(cloudPath: entry.path) else { continue }
                 let file = try await cloudFile(appID, entry)
                 let url = try context.paths.resolve(base: place.base, parts: place.parts)
@@ -1075,7 +1090,13 @@ final class SteamOwnedLibrary: ObservableObject {
     @Published private(set) var cloudQuit: CloudQuit?
     /// The app holds the account although a session runs (uploadForQuit).
     private var cloudTakeover = false
-    private var cloudBlocked: Bool { inSession && !cloudTakeover }
+    /// The app holds the account for a moment between JIT and an online start,
+    /// before Wine runs (preStartSync, docs/OFFLINE_SYNC.md).
+    private var preStartWindow = false
+    private var cloudBlocked: Bool { inSession && !cloudTakeover && !preStartWindow }
+    /// What this app run last learned about reaching Steam over the app's own
+    /// connection: whether it worked, and when (noteReach).
+    private var steamReach: (ok: Bool, at: Date)?
 
     /// Uploads the running game's changed saves. `replaceCloud` also sends the
     /// saves that changed in the cloud as well, replacing the cloud's copies.
@@ -1084,6 +1105,8 @@ final class SteamOwnedLibrary: ObservableObject {
         if case .working = cloudQuit { return }
         cloudBusy.insert(appID)
         defer { cloudBusy.remove(appID) }
+        // Saves that did not reach the cloud wait for the next Sync (Game details › Offline play).
+        defer { SteamOfflineSync.shared.quitEnded(appID, cloudQuit) }
         cloudQuit = .working("Connecting to Steam…")
         if !cloudTakeover {
             cloudTakeover = true
@@ -1497,3 +1520,410 @@ final class SteamOwnedLibrary: ObservableObject {
 
 /// The external drive Steam downloads go to is not connected.
 struct SteamDriveMissing: Error { let name: String }
+
+// MARK: - Offline play (docs/OFFLINE_SYNC.md)
+
+extension SteamOwnedLibrary {
+    /// A failure that means Steam could not be reached at all (no network, a network
+    /// that blocks Steam, no answer), as opposed to Steam answering.
+    static func unreachable(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        switch error as? SteamError {
+        case .noServersAvailable?, .connectionFailed?, .transportFailed?, .connectionTimeout?, .disconnected?: return true
+        default: return false
+        }
+    }
+
+    /// Notes whether the app's own connection reached Steam (nil: it did).
+    private func noteReach(_ error: Error?) {
+        if let error {
+            guard Self.unreachable(error) else { return }
+            steamReach = (false, Date())
+        } else {
+            steamReach = (true, Date())
+        }
+    }
+
+    /// For Madeira Dock's offline start (DockOffline.requestOverride): Valve's client is
+    /// asked for its offline sign-in straight away when the app could not reach Steam in
+    /// this run, in the last 15 minutes, and that client has said before that it can log
+    /// this account on offline. nil leaves it to the network path and the host's own
+    /// fallback, as before.
+    func dockOfflineRequest() -> Bool? {
+        guard SteamOfflineSync.enabled, DockOffline.enabled, DockOffline.accountSaved != nil,
+              let reach = steamReach, !reach.ok, Date().timeIntervalSince(reach.at) < 15 * 60 else { return nil }
+        return true
+    }
+
+    /// A Steam Cloud download or upload for the game runs now (not only a comparison).
+    func cloudTransferring(_ appID: Int) -> Bool {
+        switch cloud[appID]?.phase {
+        case .downloading?, .uploading?: return true
+        default: return false
+        }
+    }
+
+    /// Game details › Offline play › Sync, without JIT and without Wine: the app's own
+    /// connection (any network or VPN that reaches Steam; LocalDevVPN is never touched)
+    /// syncs the game's Steam Cloud saves exactly as the start-up sync does (the same
+    /// backups, and saves that differ wait for the user's choice), and keeps Steam's
+    /// launch configuration for the game, so a later start without a connection asks
+    /// Steam for nothing before Valve's client runs. Valve's client's own offline
+    /// sign-in is not made here: Steam issues it only to that client, in an online
+    /// start (madeira-dock docs/OFFLINE.md).
+    func offlineSync(_ appID: Int) async {
+        let sync = SteamOfflineSync.shared
+        guard SteamOfflineSync.enabled, sync.working[appID] == nil, appID > 0, appID <= Int(UInt32.max) else { return }
+        guard signedIn else { sync.tried(appID, problem: L("Sign in to Steam in Settings › Steam first.")); return }
+        guard !inSession else {
+            sync.tried(appID, problem: L("A game session holds the Steam account. Restart Madeira, then sync."))
+            return
+        }
+        sync.working[appID] = L("Connecting to Steam…")
+        defer { sync.working[appID] = nil }
+        SteamLog.event("[steam-offline] app=\(appID) sync requested cloud=\(Self.cloudEnabled ? 1 : 0)")
+        // A sync already running for this game (the start-up one, say) finishes first.
+        for _ in 0..<600 where cloudBusy.contains(appID) { try? await Task.sleep(nanoseconds: 200_000_000) }
+        var problem: String?
+        if Self.cloudEnabled {
+            sync.working[appID] = L("Syncing Steam Cloud saves…")
+            cloud[appID]?.problem = nil      // a transfer that stops again says so again
+            let plan = await syncCloud(appID)
+            switch cloudOutcome(appID, plan: plan) {
+            case .clear:
+                // No save folders yet: Steam has not run this game here, so nothing was compared.
+                if case .failed(let message)? = cloud[appID]?.phase, message == Self.cloudNoFolders {
+                    problem = L("Nothing to sync yet: this game's save folders are not on this device. Start it once with Play online, then sync.")
+                }
+            case .conflict(let count):
+                problem = "\(count) save\(count == 1 ? "" : "s") differ\(count == 1 ? "s" : "") between this device and Steam Cloud: choose which to keep on the Steam Cloud page."
+            case .failed(let message): problem = message
+            }
+        }
+        if !inSession {
+            sync.working[appID] = L("Saving the launch configuration…")
+            let kept = await refreshLaunchConfiguration(appID)
+            if !kept, problem == nil, !Self.cloudEnabled {
+                problem = L("Steam could not be reached. Connect to a network or VPN that reaches Steam and try again.")
+            }
+        }
+        sync.tried(appID, problem: problem)
+        SteamLog.event("[steam-offline] app=\(appID) sync finished ok=\(problem == nil ? 1 : 0) ready=\(sync.record(appID)?.ready == true ? 1 : 0)")
+    }
+
+    /// Asks Steam for the game's launch configuration again and keeps it in the library
+    /// cache, where launchOptions finds it at Play. Returns whether it was kept.
+    private func refreshLaunchConfiguration(_ appID: Int) async -> Bool {
+        guard Self.enabled, signedIn, !inSession, appID > 0, appID <= Int(UInt32.max) else { return false }
+        do {
+            guard let info = try await fetcher.fetchAppInfo(appID: UInt32(appID)) else { return false }
+            noteReach(nil)
+            guard let index = owned.firstIndex(where: { $0.id == appID }) else { return false }
+            owned[index].launches = info.launches
+            writeCache()
+            SteamLog.event("[steam-offline] app=\(appID) launch configuration kept entries=\(info.launches.count)")
+            return true
+        } catch {
+            noteReach(error)
+            handleSessionError(error, context: "offline", report: false)
+            return false
+        }
+    }
+
+    /// What a sync left for the game: nothing, saves that need a choice, or a failure.
+    enum PreStart: Equatable {
+        case clear
+        case conflict(Int)
+        case failed(String)
+    }
+
+    private func cloudOutcome(_ appID: Int, plan: SteamCloudPlan?) -> PreStart {
+        let state = cloud[appID]
+        // No prefix yet (first start): nothing to compare with.
+        if case .failed(let message)? = state?.phase { return message == Self.cloudNoFolders ? .clear : .failed(message) }
+        guard let plan, let state else { return .failed(L("Steam Cloud could not be checked. Try again.")) }
+        if let problem = state.problem { return .failed(problem) }
+        if !state.conflicts.isEmpty { return .conflict(state.conflicts.count) }
+        let left = plan.download.count + plan.upload.count
+        if left > 0 {
+            return .failed("\(left) save\(left == 1 ? " is" : "s are") not synced yet: use Sync now on the Steam Cloud page.")
+        }
+        return .clear
+    }
+
+    /// Play online (SteamOnlineStart), between JIT and Wine: JIT is done and the user has
+    /// switched to a network or VPN that reaches Steam. No client holds the account yet,
+    /// so the app takes it back for the moment, syncs the game's saves as Sync does (or,
+    /// with `useCloud`, applies the user's choice for saves that differ: the replaced
+    /// saves are backed up first), then logs off and closes its socket again before
+    /// Valve's client signs in.
+    func preStartSync(_ appID: Int, useCloud: Bool? = nil, progress: (String) -> Void) async -> PreStart {
+        guard Self.cloudEnabled, signedIn, appID > 0, appID <= Int(UInt32.max) else { return .clear }
+        guard !preStartWindow else { return .failed(L("A sync is still running. Try again.")) }
+        progress(L("Connecting to Steam…"))
+        // A sync that was running for this game when the session began ends first.
+        for _ in 0..<300 where cloudBusy.contains(appID) { try? await Task.sleep(nanoseconds: 200_000_000) }
+        preStartWindow = true
+        await gate.takeOver()
+        SteamLog.event("[steam-online] app=\(appID) connection reopened before the online start")
+        cloud[appID]?.problem = nil
+        var plan: SteamCloudPlan?
+        if let useCloud {
+            progress(useCloud ? L("Downloading the Steam Cloud saves…") : L("Uploading this device's saves…"))
+            plan = await resolveCloud(appID, useCloud: useCloud)
+        } else {
+            progress(L("Syncing Steam Cloud saves…"))
+            plan = await syncCloud(appID)
+        }
+        let outcome = cloudOutcome(appID, plan: plan)
+        if outcome == .clear { SteamOfflineSync.shared.tried(appID, problem: nil) }
+        progress(L("Handing the account to Steam…"))
+        await gate.close().value
+        preStartWindow = false
+        SteamLog.event("[steam-online] app=\(appID) pre-start sync result=\(outcome) connection closed")
+        return outcome
+    }
+}
+
+/// What Game details › Offline play shows about one game: the last comparison of its
+/// saves with Steam Cloud and what it left, the last Sync, and whether the game ran
+/// since. Kept per account in Application Support/Madeira/steam-offline-sync.json;
+/// signing out clears it.
+struct SteamOfflineRecord: Codable, Equatable, Sendable {
+    /// The last comparison that found the same saves on this device and in Steam Cloud.
+    var synced: Date?
+    /// At the last comparison: saves that need a choice, newer in Steam Cloud, newer here.
+    var differ = 0
+    var newerInCloud = 0
+    var newerHere = 0
+    /// The last Sync (the button, or before an online start), and why it did not finish.
+    var tried: Date?
+    var problem: String?
+    /// The game was started since the last comparison: its saves here may be newer.
+    var playedSince: Date?
+    /// Why the last "Upload saves and close Madeira" did not upload.
+    var quitProblem: String?
+
+    /// Saves on this device that may not be in Steam Cloud yet: the next Sync uploads
+    /// them (or asks, where the cloud's changed too).
+    var pending: Bool { playedSince != nil || newerHere > 0 || quitProblem != nil }
+    /// The last comparison left nothing to download or decide: Play skips the check.
+    var ready: Bool { synced != nil && differ == 0 && newerInCloud == 0 }
+}
+
+@MainActor final class SteamOfflineSync: ObservableObject {
+    static let shared = SteamOfflineSync()
+
+    /// Game details › Offline play: the Sync button, and Play without a Steam Cloud check
+    /// after a clean Sync. `env.MADEIRA_STEAM_OFFLINE_SYNC = 0` removes both: Play checks
+    /// Steam Cloud first, as before.
+    static var enabled: Bool { SteamOwnedLibrary.enabled && SteamSignIn.flag("MADEIRA_STEAM_OFFLINE_SYNC", default: true) }
+
+    @Published private(set) var records: [Int: SteamOfflineRecord] = [:]
+    /// What a running Sync does now, by App ID.
+    @Published var working: [Int: String] = [:]
+
+    private struct Stored: Codable { var account: String; var games: [String: SteamOfflineRecord] }
+    private var loadedAccount: String?
+
+    private static var fileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Madeira/steam-offline-sync.json")
+    }
+    /// A SHA-256 of the account name, as the library cache keeps it: the file holds no name.
+    private static func accountKey() -> String? {
+        SteamSignIn.accountName.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+    }
+
+    private init() {
+        loadedAccount = Self.accountKey()
+        guard let account = loadedAccount, let data = try? Data(contentsOf: Self.fileURL), data.count <= 4 << 20,
+              let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.account == account else { return }
+        records = stored.games.reduce(into: [:]) { if let id = Int($1.key) { $0[id] = $1.value } }
+    }
+
+    func record(_ appID: Int) -> SteamOfflineRecord? { records[appID] }
+
+    private func update(_ appID: Int, _ change: (inout SteamOfflineRecord) -> Void) {
+        guard Self.enabled, let account = Self.accountKey() else { return }
+        if account != loadedAccount { records = [:]; loadedAccount = account }   // another account signed in
+        var record = records[appID] ?? SteamOfflineRecord()
+        change(&record)
+        guard record != records[appID] else { return }
+        records[appID] = record
+        let games = Dictionary(uniqueKeysWithValues: records.map { (String($0.key), $0.value) })
+        try? FileManager.default.createDirectory(at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(Stored(account: account, games: games)).write(to: Self.fileURL, options: .atomic)
+    }
+
+    /// Sign-in removed or changed (SteamOwnedLibrary.clearCaches).
+    func clear() {
+        records = [:]
+        loadedAccount = nil
+        try? FileManager.default.removeItem(at: Self.fileURL)
+    }
+
+    /// A comparison with Steam Cloud finished (SteamOwnedLibrary.checkCloud).
+    func compared(_ appID: Int, plan: SteamCloudPlan) {
+        update(appID) { record in
+            record.differ = plan.conflicts.count
+            record.newerInCloud = plan.download.count
+            record.newerHere = plan.upload.count
+            if plan.conflicts.isEmpty, plan.download.isEmpty, plan.upload.isEmpty {
+                record.synced = Date(); record.playedSince = nil; record.quitProblem = nil
+            }
+        }
+    }
+
+    /// A Sync finished; `problem` is why it did not get everything in place.
+    func tried(_ appID: Int, problem: String?) {
+        update(appID) { $0.tried = Date(); $0.problem = problem }
+    }
+
+    /// A Dock session starts the game: its saves here may change.
+    func played(_ appID: Int) {
+        update(appID) { record in if record.playedSince == nil { record.playedSince = Date() } }
+    }
+
+    /// "Upload saves and close Madeira" ended (SteamOwnedLibrary.uploadForQuit).
+    func quitEnded(_ appID: Int, _ state: SteamOwnedLibrary.CloudQuit?) {
+        switch state {
+        case .failed(let message)?:
+            update(appID) { $0.quitProblem = message }
+        case .conflict(let count)?:
+            update(appID) { $0.quitProblem = "\(count) save\(count == 1 ? "" : "s") changed in Steam Cloud as well." }
+        default:
+            break
+        }
+    }
+
+    /// Play: whether the Steam Cloud check may be skipped. After a Sync that left the
+    /// saves the same on both sides, a start does not wait for Steam (it may be offline);
+    /// a download or upload that runs now, or saves this run found to differ, still ask.
+    func skipsCheck(_ appID: Int, hold: SteamOwnedLibrary.CloudHold) -> Bool {
+        guard Self.enabled, records[appID]?.ready == true else { return false }
+        switch hold {
+        case .stale, .unchecked: return true
+        case .conflict: return false
+        case .syncing: return !SteamOwnedLibrary.shared.cloudTransferring(appID)
+        }
+    }
+
+}
+
+// MARK: - Play online (switch VPN)
+
+/// Game details › Offline play › Play online (switch VPN). JIT needs LocalDevVPN, and
+/// Steam needs a network or VPN that reaches it; iOS runs one VPN at a time. So the
+/// start enables JIT first, as Play does (the Madeira JIT shortcut included), and then
+/// the starting screen waits before Wine runs. The user switches the VPN and taps
+/// Continue: the game's saves are synced (SteamOwnedLibrary.preStartSync), and Valve's
+/// client signs in online, which is what saves its offline sign-in and the licence
+/// for later starts without a connection.
+@MainActor final class SteamOnlineStart: ObservableObject {
+    static let shared = SteamOnlineStart()
+
+    enum Step: Equatable {
+        case switchVPN
+        case working(String)
+        case failed(String)
+        case conflict(Int)
+    }
+    /// What the starting screen asks or shows while the start waits; nil otherwise.
+    @Published private(set) var step: Step?
+    /// The game the button was pressed for, and when: its next Dock start, within ten
+    /// minutes (JIT may take a while to come on), is the online one.
+    private var requested: (appID: Int, at: Date)?
+    /// The Dock start that waits after JIT (set before the launch thread runs).
+    private(set) var armedApp: Int?
+    nonisolated(unsafe) private static var armed = false
+    private var resume: ((Bool) -> Void)?
+
+    /// Play online pressed for `appID`; nil withdraws a request (Play, or a start refused).
+    func request(_ appID: Int?) { requested = appID.map { ($0, Date()) } }
+    /// Whether this start of `appID` is the online one; the request is used up.
+    func take(_ appID: Int) -> Bool {
+        defer { self.requested = nil }
+        guard let request = requested, request.appID == appID else { return false }
+        return Date().timeIntervalSince(request.at) < 600
+    }
+    func arm(_ appID: Int?) {
+        armedApp = appID
+        Self.armed = appID != nil
+    }
+
+    /// The starting screen's status line while the start waits.
+    var statusLine: String? {
+        switch step {
+        case .switchVPN?: return L("JIT is ready. Switch your VPN now.")
+        case .working(let text)?: return text
+        case .failed?: return L("The saves could not be synced.")
+        case .conflict?: return L("Saves differ from Steam Cloud.")
+        case nil: return nil
+        }
+    }
+
+    /// From the launch thread, after JIT and before Wine: blocks while the starting
+    /// screen waits. Returns whether to start (false: cancelled), at once when no
+    /// online start was asked for.
+    nonisolated static func waitIfArmed() -> Bool {
+        guard armed else { return true }
+        let done = DispatchSemaphore(value: 0)
+        let answer = SteamOnlineStartAnswer()
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                shared.begin { go in
+                    answer.go = go
+                    done.signal()
+                }
+            }
+        }
+        done.wait()
+        return answer.go
+    }
+
+    private func begin(_ finish: @escaping (Bool) -> Void) {
+        guard let app = armedApp else { finish(true); return }
+        resume = finish
+        step = .switchVPN
+        LogStore.shared.log("[steam-online] app=\(app) JIT is done: waiting for the VPN switch")
+    }
+
+    /// Continue (and Try again): sync the saves, then start.
+    func proceed() { run(useCloud: nil) }
+    func useCloudSaves() { run(useCloud: true) }
+    func keepDeviceSaves() { run(useCloud: false) }
+    /// Start with this device's saves as they are.
+    func startAnyway() { finish(true, note: "started without a finished sync") }
+    func cancel() { finish(false, note: "cancelled") }
+
+    private func run(useCloud: Bool?) {
+        guard let app = armedApp, resume != nil else { return }
+        if case .working? = step { return }
+        step = .working(L("Connecting to Steam…"))
+        Task { @MainActor in
+            let outcome = await SteamOwnedLibrary.shared.preStartSync(app, useCloud: useCloud) { text in
+                if case .working? = self.step { self.step = .working(text) }
+            }
+            guard self.armedApp == app, self.resume != nil else { return }   // cancelled meanwhile
+            switch outcome {
+            case .clear: self.finish(true, note: "saves synced")
+            case .conflict(let count): self.step = .conflict(count)
+            case .failed(let message): self.step = .failed(message)
+            }
+        }
+    }
+
+    private func finish(_ go: Bool, note: String) {
+        guard let resume else { return }
+        LogStore.shared.log("[steam-online] app=\(armedApp ?? 0) \(note)")
+        self.resume = nil
+        step = nil
+        arm(nil)
+        resume(go)
+    }
+}
+
+/// The launch thread's answer from the starting screen (SteamOnlineStart.waitIfArmed):
+/// written on the main thread before the semaphore is signalled, read after the wait.
+private final class SteamOnlineStartAnswer: @unchecked Sendable { var go = false }

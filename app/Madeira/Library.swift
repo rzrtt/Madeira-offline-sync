@@ -4490,7 +4490,8 @@ struct LibraryDetail: View {
                             if DockOffline.enabled, let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
                                 DockOfflineMark(appID: appID)
                             }
-                            Button(action: start) {
+                            // Play is never the online start (Offline play › Play online is).
+                            Button(action: { SteamOnlineStart.shared.request(nil); start() }) {
                                 HStack(spacing: 10) {
                                     // Enabling JIT can take seconds with nothing else on screen.
                                     if model.startingJIT == entry.id {
@@ -4518,6 +4519,15 @@ struct LibraryDetail: View {
                 // A running update blocks Play: its progress shows here too.
                 if let appID = entry.steamAppID, let download = SteamOwnedLibrary.shared.downloads[appID] {
                     Section { SteamDownloadStatus(download: download) }
+                }
+                // Offline play (docs/OFFLINE_SYNC.md): Sync without JIT, and Play online after a VPN switch.
+                if SteamOfflineSync.enabled, let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
+                    SteamOfflineSyncSection(appID: appID) {
+                        SteamOnlineStart.shared.request(appID)
+                        start()
+                        // Refused (its reason shows under Play): no online start is left waiting.
+                        if !leaving { SteamOnlineStart.shared.request(nil) }
+                    }
                 }
                 if let appName = entry.epicAppName {
                     EpicEntrySection(entry: $entry) { leaving = true; dismiss() }
@@ -5588,6 +5598,8 @@ struct LibraryHUD: View {
     @AppStorage(TouchControlStyle.key) private var controlStyle = "glass"
     /// A Madeira Dock start: its status, failure and Show desktop (DockStartScreen).
     @ObservedObject private var dockStart = DockStartScreen.shared
+    /// Play online: the start waits after JIT for the VPN switch (SteamOnlineStart).
+    @ObservedObject private var onlineStart = SteamOnlineStart.shared
     private let sessionTools = MadeiraConfig.flag("MADEIRA_SESSION_TOOLS")
     /// The in-game menu's Diagnostics (frame capture, GPU sync), for testing: off
     /// unless madeira.cfg sets env.MADEIRA_SESSION_DIAGNOSTICS = 1. A capture
@@ -5754,7 +5766,8 @@ struct LibraryHUD: View {
                             .accessibilityHint(L("Shows the Windows desktop"))
                     }
                 }.modifier(LaunchEntrance(visible: launchVisible, step: 3, still: curtained))
-                if model.launchSlow && !dockStart.holding {
+                SteamOnlineStartPanel()
+                if model.launchSlow && !dockStart.holding && onlineStart.step == nil {
                     Button("Show game view") { model.showGameView(reason: "button") }.frame(minHeight: 44)
                 }
                 if showLogs && !sideLogs {
@@ -5804,7 +5817,7 @@ struct LibraryHUD: View {
                         launchGlyph(L("Show desktop"), "macwindow") { dockStart.showDesktop(model) }
                             .accessibilityHint(L("Shows the Windows desktop"))
                     }
-                    if model.launchSlow && !dockStart.holding {
+                    if model.launchSlow && !dockStart.holding && onlineStart.step == nil {
                         Button("Show game view") { model.showGameView(reason: "button") }
                             .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).tint(.white)
                             .buttonBorderShape(.capsule).frame(minHeight: 44)
@@ -5812,6 +5825,7 @@ struct LibraryHUD: View {
                 }
                 .padding(.top, short ? 2 : 6)
                 .modifier(LaunchEntrance(visible: launchVisible, step: 3, rise: CGSize(width: 22, height: 0), still: curtained))
+                SteamOnlineStartPanel(leading: true)
                 if showLogs {
                     LibraryLiveLogs().frame(height: min(170, available * 0.3)).frame(maxWidth: 520)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -5893,6 +5907,8 @@ struct LibraryHUD: View {
     /// What the Dock start is doing (DockStartStatus), read once a second.
     private var dockStatus: String {
         MainActor.assumeIsolated {
+            // Play online: the start waits after JIT for the VPN switch and the sync.
+            if let line = SteamOnlineStart.shared.statusLine { return line }
             let progress = DockInstallers.poll(drive: MadeiraDock.drive)
             // The host starts at once, or after this start's one-time installs finished.
             let hostDue = DockInstallers.finishedAt ?? model.launchStartedAt

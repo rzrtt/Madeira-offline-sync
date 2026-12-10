@@ -603,13 +603,21 @@ enum DockOffline {
     private(set) static var sessionApp: Int?
     private static var sessionMarked = false
 
+    /// Set right before MadeiraDock.configure for one start (docs/OFFLINE_SYNC.md): true asks
+    /// for the offline logon although a network path exists (the app could not reach Steam
+    /// a moment ago, and the account can log on offline); false never asks (Play online);
+    /// nil leaves it to the network path, as before. Used up by `configure`.
+    static var requestOverride: Bool?
+
     /// Part of MadeiraDock.configure: tells the host when there is no network.
     static func configure(appID: Int) {
         sessionApp = appID
         sessionMarked = false
-        let offline = enabled && networkDown
+        let override = requestOverride
+        requestOverride = nil
+        let offline = enabled && (override ?? networkDown)
         if offline { setenv("MADEIRA_DOCK_OFFLINE", "1", 1) } else { unsetenv("MADEIRA_DOCK_OFFLINE") }
-        SteamLog.event("[dock-offline] enabled=\(enabled ? 1 : 0) network=\(networkDown ? "down" : "up") request=\(offline ? 1 : 0) account-saved=\(accountSaved != nil ? 1 : 0) game-started-online=\(verified(appID) != nil ? 1 : 0)")
+        SteamLog.event("[dock-offline] enabled=\(enabled ? 1 : 0) network=\(networkDown ? "down" : "up") request=\(offline ? 1 : 0) override=\(override.map { $0 ? "offline" : "online" } ?? "-") account-saved=\(accountSaved != nil ? 1 : 0) game-started-online=\(verified(appID) != nil ? 1 : 0)")
     }
 
     /// Follows the host's report (MadeiraDockModel.watchReport): an online start

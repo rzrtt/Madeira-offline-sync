@@ -54,6 +54,9 @@ turns this off):
   anyway**.
 - Saves wait for a choice: **Choose** opens the game's page, or **Launch
   anyway**.
+- Synced with Game details › Offline play › **Sync**, and nothing was left to
+  download or decide: the check is skipped, so a start without Steam does not
+  ask ([OFFLINE_SYNC.md](OFFLINE_SYNC.md)).
 
 A start interrupts a running download between files, never inside one: each
 file is written whole.
