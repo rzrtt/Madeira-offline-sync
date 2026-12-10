@@ -2495,6 +2495,12 @@ struct ContentView: View {
         guard library.enabled else { return true }
         if library.cloudBypass == appID { library.cloudBypass = nil; return true }
         guard let hold = SteamOwnedLibrary.shared.cloudHold(appID) else { return true }
+        // Offline play (docs/OFFLINE_SYNC.md): after a Sync that left the saves the same on
+        // both sides, the start does not wait for Steam, which may be out of reach.
+        if SteamOfflineSync.shared.skipsCheck(appID, hold: hold) {
+            LogStore.shared.log("[steam-offline] app=\(appID) before-play: Steam Cloud check skipped after the last sync (\(hold))")
+            return true
+        }
         library.cloudRetry = retry
         if hold == .stale { cloudWait(appID); return false }
         LogStore.shared.log("[steam-cloud] app=\(appID) before-play: held \(hold)")
@@ -3387,6 +3393,24 @@ struct ContentView: View {
             // moment, which is safe only before Wine starts drawing.
             JITNetworkShortcut.restoreBlocking()
 
+            // Play online (SteamOnlineStart, docs/OFFLINE_SYNC.md): JIT is done, so the starting
+            // screen waits here, before Wine, while the user switches from LocalDevVPN to a
+            // VPN that reaches Steam; Continue syncs the game's saves first. Cancel ends the
+            // start: the pool is taken, so another game needs a restart.
+            if dockLaunch.dock, !SteamOnlineStart.waitIfArmed() {
+                logStore.log("[steam-online] start cancelled after JIT; Wine not started")
+                logStore.uiPaused = false
+                DispatchQueue.main.async {
+                    heartbeat.invalidate()
+                    MainActor.assumeIsolated {
+                        MadeiraDock.cleanup()
+                        LibraryModel.shared.launchFailed(L("The start was cancelled. Restart Madeira to start a game: swipe Madeira away in the app switcher, then open it again."))
+                        SteamOwnedLibrary.shared.dockEnded()
+                    }
+                }
+                return
+            }
+
             // Step 2: Start wineserver
             self.startWineserver()
             winios_phase("wineserver-up")
@@ -3506,7 +3530,9 @@ struct ContentView: View {
         let inLibrary = library.enabled
         guard jitReadyForLaunch(inLibrary: inLibrary, entry: profile?.id,
                                 then: { startDock(game, compactPool: compactPool, profile: profile) }) else { return }
-        guard cloudClear(game.id, name: game.name, retry: { startDock(game, compactPool: compactPool, profile: profile) }) else { return }
+        // Play online (SteamOnlineStart): the saves are synced after JIT, once the VPN is switched.
+        let online = SteamOnlineStart.shared.take(game.id)
+        guard online || cloudClear(game.id, name: game.name, retry: { startDock(game, compactPool: compactPool, profile: profile) }) else { return }
         guard wine_process_is_running() == 0, wineserver_is_running() == 0, !inLibrary || library.current == nil else {
             logStore.log("[madeira-dock] a session already ran in this app run; restart Madeira first", level: .error)
             if inLibrary { library.error = "A session is already running." }
@@ -3566,6 +3592,9 @@ struct ContentView: View {
                 }
                 try MadeiraDock.writeHandoff(account: signIn.accountName, token: signIn.refreshToken, appID: game.id)
             } catch { fail(error); return }
+            // Offline play (docs/OFFLINE_SYNC.md): Valve's client asks for its offline sign-in at
+            // once when the app could not reach Steam a moment ago; Play online signs in online.
+            DockOffline.requestOverride = online ? false : SteamOwnedLibrary.shared.dockOfflineRequest()
             MadeiraDock.configure(game, launchOption: launchOption, arguments: LaunchArgumentText.plain(profile?.arguments ?? ""))
             // "Steam starts" (DockStartProgram): the chosen program takes the place of the
             // one Steam's launch entry names, or the kept launcher goes back. No session runs.
@@ -3595,6 +3624,14 @@ struct ContentView: View {
             } else {
                 unsetenv("MADEIRA_DOCK_INSTALLS_SESSION")
             }
+            // Play online: the launch thread waits after JIT (SteamOnlineStart.waitIfArmed). A
+            // session of one-time installs starts no host, so it does not wait.
+            SteamOnlineStart.shared.arm(online && !DockInstallers.installsOnly ? game.id : nil)
+            if online, DockInstallers.installsOnly {
+                logStore.log("[steam-online] app \(game.id): this session runs only the one-time installs; Play online again after the restart")
+            }
+            // The game's saves here may change from now on: the next Sync uploads them.
+            if !DockInstallers.installsOnly { SteamOfflineSync.shared.played(game.id) }
             // ml2020: a launcher's own automatic-start service needs a service manager in the
             // game session, which the host starts when asked (DockGameSession: the game's
             // MADEIRA_DOCK_GAME_SCM, else the prefix's system.reg decides). Decided here, before

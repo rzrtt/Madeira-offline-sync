@@ -240,7 +240,8 @@ about ownership.
 
 `[dock-offline]` logs the request and the save; `[dock-report] session-offline-*`
 carries the host's numbers. Steam Cloud cannot be checked without a connection, so
-the existing "could not be checked" question still appears before an offline start.
+the existing "could not be checked" question still appears before an offline start,
+unless the game was synced first (Game details › Offline play, [OFFLINE_SYNC.md](OFFLINE_SYNC.md)).
 Device-run once (2026-10-04, iPhone 18,3 / iOS 27.0, no network path): the offline
 request, Steam's offline sign-in, the license from its cache and the game's window
 8 s after the host started; the refusals and the fallback have not been exercised.
