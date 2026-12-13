@@ -11,8 +11,9 @@ Part A (always): every build that compiles the wine tree applies patches/wine-*.
 build/ntdll-unix/build.sh refuses opengl32 objects without the guest window base, and the CI
 cache keys and the Windows runtime component change with the patches.
 Part B (needs the wine checkout): the patch applies on the wine pin (or is applied), the pin's
-own get_teb64() is the raw conversion that crashed, and in the patched wow64 thunks every
-remaining ULongToPtr() converts a handle, a callback, a size or a buffer offset, never memory.
+own get_teb64() is the raw conversion that crashed, in the patched wow64 thunks every remaining
+ULongToPtr() converts a handle, a callback, a size or a buffer offset, never memory, and both
+unix call tables list the pin's enum unix_funcs (unixlib.h) in its order.
 Part C (needs a C compiler; CC overrides): the production ios_wow_host_ptr() (wine/unixlib.h)
 and the patched get_teb64(), copy_wow64_ptr32s() and wow64_buffer_ptr() run against a simulated
 guest window: the TEB32 at guest 0x302000 is read inside the window, embedded pointers gain the
@@ -127,9 +128,19 @@ assert converted > 1000, converted
 wgl = patched["dlls/opengl32/unix_wgl.c"]
 for line in [l for l in wgl.splitlines() if re.search(r"U[Ll]ongToPtr\(", l)]:
     assert re.search(r"\.hdc = ULongToPtr\(params32->hdc\)|return ULongToPtr\( value \);", line), line
+
+# The patch replaces unix_thunks.c only; the PE side calls by the numbers in the pin's unixlib.h.
+# Both tables must list the pin's enum unix_funcs in its order, or every call lands elsewhere.
+enum = re.search(r"enum unix_funcs\s*\{(.*?)\};", (wine / "dlls/opengl32/unixlib.h").read_text(encoding="utf-8"), re.S)[1]
+ids = [re.sub(r"^unix_", "", n) for n in re.findall(r"^\s*(unix_\w+)\s*,", enum, re.M)]
+for table in ["__wine_unix_call_funcs", "__wine_unix_call_wow64_funcs"]:
+    body = re.search(r"const unixlib_entry_t %s\[\] =\s*\{(.*?)\};" % table, thunks, re.S)[1]
+    entries = [re.sub(r"^(wow64_)?(wgl_|gl_|ext_)?", "", e) for e in re.findall(r"^\s*(\w+),", body, re.M)]
+    assert entries == ids, (table, len(entries), len(ids),
+                            next(((i, a, b) for i, (a, b) in enumerate(zip(entries, ids)) if a != b), None))
 print(f"PASS: the patch {state} on wine {git('rev-parse', '--short', 'HEAD').stdout.strip()}; the pin's get_teb64 "
       f"is the raw conversion that crashed; {len(bodies)} patched wow64 thunks, {converted} guest pointers "
-      "converted, no raw conversion of guest memory left")
+      f"converted, no raw conversion of guest memory left; both tables follow the pin's {len(ids)} unix_funcs")
 
 # ---- Part C: the conversions, compiled
 cc = shlex.split(os.environ["CC"]) if os.environ.get("CC") else None
