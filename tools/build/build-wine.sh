@@ -8,6 +8,11 @@ export PATH="$MINGW:$PATH"
 
 [[ -x "$WINE/configure" ]] || { echo "ERROR: wine submodule is missing" >&2; exit 1; }
 
+# This repository's Wine changes (patches/README.md) go in before any tree is
+# configured or built: the PE modules built from build-macos/build-arm64ec and
+# the unix side build/ntdll-unix/build.sh compiles from this checkout.
+bash "$ROOT/patches/apply.sh"
+
 # Native macOS build tree. Madeira's iOS unix-side libraries consume config.h,
 # generated headers, and host build outputs from here. aarch64 is the native
 # PE architecture used by the tracked Wine/DXMT side.
