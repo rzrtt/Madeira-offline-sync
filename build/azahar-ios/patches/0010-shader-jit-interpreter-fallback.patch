@@ -1,0 +1,62 @@
+--- a/src/video_core/shader/shader_jit.cpp
++++ b/src/video_core/shader/shader_jit.cpp
+@@ -5,8 +5,11 @@
+ #include "common/arch.h"
+ #if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
+ 
++#include <new>
++
+ #include "common/assert.h"
+ #include "common/hash.h"
++#include "common/logging/log.h"
+ #include "common/microprofile.h"
+ #include "video_core/shader/shader.h"
+ #include "video_core/shader/shader_jit.h"
+@@ -36,7 +39,14 @@
+         setup.cached_shader = iter->second.get();
+     } else {
+         auto shader = std::make_unique<JitShader>();
+-        shader->Compile(&setup.GetProgramCode(), &setup.GetSwizzleData());
++        try {
++            shader->Compile(&setup.GetProgramCode(), &setup.GetSwizzleData());
++        } catch (const std::bad_alloc&) {
++            // No executable memory left (on iOS the host app's JIT pool is full): this program
++            // runs in the interpreter, and the null entry keeps it from being compiled again.
++            LOG_WARNING(HW_GPU, "No executable memory for a shader, interpreting it");
++            shader.reset();
++        }
+         setup.cached_shader = shader.get();
+         cache.emplace_hint(iter, cache_key, std::move(shader));
+     }
+@@ -45,7 +55,10 @@
+ MICROPROFILE_DECLARE(GPU_Shader);
+ 
+ void JitEngine::Run(const ShaderSetup& setup, ShaderUnit& state) const {
+-    ASSERT(setup.cached_shader != nullptr);
++    if (setup.cached_shader == nullptr) {
++        interpreter.Run(setup, state);
++        return;
++    }
+ 
+     MICROPROFILE_SCOPE(GPU_Shader);
+ 
+--- a/src/video_core/shader/shader_jit.h
++++ b/src/video_core/shader/shader_jit.h
+@@ -11,6 +11,7 @@
+ #include <unordered_map>
+ #include "common/common_types.h"
+ #include "video_core/shader/shader.h"
++#include "video_core/shader/shader_interpreter.h"
+ 
+ namespace Pica::Shader {
+ 
+@@ -25,7 +26,9 @@
+     void Run(const ShaderSetup& setup, ShaderUnit& state) const override;
+ 
+ private:
++    // A null entry is a program the JIT had no executable memory for: the interpreter runs it.
+     std::unordered_map<u64, std::unique_ptr<JitShader>> cache;
++    InterpreterEngine interpreter;
+ };
+ 
+ } // namespace Pica::Shader

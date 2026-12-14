@@ -1,0 +1,106 @@
+--- a/src/common/logging/backend.cpp
++++ b/src/common/logging/backend.cpp
+@@ -3,6 +3,7 @@
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
+ #include <chrono>
++#include <mutex>
+ #include <boost/algorithm/string/replace.hpp>
+ #include <boost/regex.hpp>
+ 
+@@ -229,6 +230,42 @@
+     void EnableForStacktrace() override {}
+ };
+ 
++/**
++ * Madeira: backend that hands each line to a frontend callback (SetLineCallback)
++ */
++class CallbackBackend final : public Backend {
++public:
++    explicit CallbackBackend() = default;
++
++    ~CallbackBackend() override = default;
++
++    void Write(const Entry& entry) override {
++        std::scoped_lock lock{mutex};
++        if (callback) {
++            callback(user, entry.log_level, FormatLogMessage(entry).c_str());
++        }
++    }
++
++    void Flush() override {}
++
++    void Close() override {
++        Set(nullptr, nullptr);
++    }
++
++    void EnableForStacktrace() override {}
++
++    void Set(LineCallback callback_, void* user_) {
++        std::scoped_lock lock{mutex};
++        callback = callback_;
++        user = user_;
++    }
++
++private:
++    std::mutex mutex;
++    LineCallback callback = nullptr;
++    void* user = nullptr;
++};
++
+ #ifdef ANDROID
+ /**
+  * Backend that writes to the Android logcat
+@@ -342,6 +379,10 @@
+         color_console_backend.SetEnabled(enabled);
+     }
+ 
++    void SetLineCallback(LineCallback callback, void* user) {
++        callback_backend.Set(callback, user);
++    }
++
+     void PushEntry(Class log_class, Level log_level, const char* filename, unsigned int line_num,
+                    const char* function, std::string message) {
+         Entry new_entry = CreateEntry(log_class, log_level, filename, line_num, function,
+@@ -491,6 +532,7 @@
+         lambda(static_cast<Backend&>(debugger_backend));
+         lambda(static_cast<Backend&>(color_console_backend));
+         lambda(static_cast<Backend&>(file_backend));
++        lambda(static_cast<Backend&>(callback_backend));
+ #ifdef ANDROID
+         lambda(static_cast<Backend&>(lc_backend));
+ #endif // ANDROID
+@@ -538,6 +580,7 @@
+     DebuggerBackend debugger_backend{};
+     ColorConsoleBackend color_console_backend{};
+     FileBackend file_backend;
++    CallbackBackend callback_backend{};
+ #ifdef ANDROID
+     LogcatBackend lc_backend{};
+ #endif
+@@ -595,6 +638,10 @@
+     Impl::Instance().SetColorConsoleBackendEnabled(enabled);
+ }
+ 
++void SetLineCallback(LineCallback callback, void* user) {
++    Impl::Instance().SetLineCallback(callback, user);
++}
++
+ void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename,
+                        unsigned int line_num, const char* function, fmt::string_view format,
+                        const fmt::format_args& args) {
+--- a/src/common/logging/backend.h
++++ b/src/common/logging/backend.h
+@@ -39,4 +39,12 @@
+ bool SetRegexFilter(const std::string& regex);
+ 
+ void SetColorConsoleBackendEnabled(bool enabled);
++
++/**
++ * Madeira: hands every log entry that passes the filter to `callback` as one formatted line (it
++ * may contain newlines of the message itself), on the logging thread. nullptr stops it; once that
++ * call returns, no call to the previous callback is running any more.
++ */
++using LineCallback = void (*)(void* user, Level level, const char* line);
++void SetLineCallback(LineCallback callback, void* user);
+ } // namespace Common::Log

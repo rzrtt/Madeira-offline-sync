@@ -1,0 +1,78 @@
+--- a/externals/dynarmic/src/dynarmic/CMakeLists.txt
++++ b/externals/dynarmic/src/dynarmic/CMakeLists.txt
+@@ -447,6 +447,10 @@
+ 
+ if (WIN32)
+     target_sources(dynarmic PRIVATE backend/exception_handler_windows.cpp)
++elseif (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    # Madeira: no fastmem on iOS. The Mach handler would take over the task's exception ports,
++    # which the debugger that enables JIT there relies on.
++    target_sources(dynarmic PRIVATE backend/exception_handler_generic.cpp)
+ elseif (APPLE)
+     find_path(MACH_EXC_DEFS_DIR "mach/mach_exc.defs")
+     if (NOT MACH_EXC_DEFS_DIR)
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <algorithm>
+ #include <cstdio>
+ 
+ #include <mcl/bit_cast.hpp>
+@@ -20,14 +21,17 @@
+ 
+ namespace Dynarmic::Backend::Arm64 {
+ 
++// Emit() clears the cache once less than 1 MiB is left, so a block always fits in that.
++static constexpr size_t minimum_code_cache_size = 2 * 1024 * 1024;
++
+ AddressSpace::AddressSpace(size_t code_cache_size)
+-        : code_cache_size(code_cache_size)
+-        , mem(code_cache_size)
+-        , code(mem.ptr(), mem.ptr())
++        : mem(code_cache_size, std::min(code_cache_size, minimum_code_cache_size))
++        , code_cache_size(mem.size())
++        , code(mem.wptr(), mem.ptr())
+         , fastmem_manager(exception_handler) {
+-    ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
++    ASSERT_MSG(mem.size() <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
+ 
+-    exception_handler.Register(mem, code_cache_size);
++    exception_handler.Register(mem, mem.size());
+     exception_handler.SetFastmemCallback([this](u64 host_pc) {
+         return FastmemCallback(host_pc);
+     });
+@@ -136,7 +140,7 @@
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, target] : block_info.relocations) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.ptr()};
+         c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
+ 
+         switch (target) {
+@@ -276,7 +280,7 @@
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, type] : block_relocations_list) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.ptr()};
+         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+ 
+         switch (type) {
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
+@@ -69,8 +69,10 @@
+ 
+     FakeCall FastmemCallback(u64 host_pc);
+ 
+-    const size_t code_cache_size;
++    // mem comes first: with host code memory (Madeira) the block can be smaller than requested,
++    // and code_cache_size is what it got.
+     oaknut::CodeBlock mem;
++    const size_t code_cache_size;
+     oaknut::CodeGenerator code;
+ 
+     // A IR::LocationDescriptor will have one current CodePtr.

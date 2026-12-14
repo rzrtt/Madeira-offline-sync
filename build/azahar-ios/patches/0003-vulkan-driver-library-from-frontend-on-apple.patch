@@ -1,0 +1,31 @@
+--- a/src/core/frontend/emu_window.h
++++ b/src/core/frontend/emu_window.h
+@@ -92,7 +92,7 @@
+     /// Releases (dunno if this is the "right" word) the context from the caller thread
+     virtual void DoneCurrent() {};
+ 
+-    /// Gets the GPU driver library (used by Android only)
++    /// Gets the GPU driver library (used by Android and Apple platforms)
+     virtual std::shared_ptr<Common::DynamicLibrary> GetDriverLibrary() {
+         return {};
+     }
+--- a/src/video_core/renderer_vulkan/vk_platform.cpp
++++ b/src/video_core/renderer_vulkan/vk_platform.cpp
+@@ -98,10 +98,13 @@
+ 
+ std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
+     [[maybe_unused]] Frontend::GraphicsContext* context) {
+-#ifdef ANDROID
+-    // Android may override the Vulkan driver from the frontend.
+-    if (auto library = context->GetDriverLibrary(); library) {
+-        return library;
++#if defined(ANDROID) || defined(__APPLE__)
++    // Android may override the Vulkan driver from the frontend. An iOS app cannot load a library
++    // by its leaf name, so its frontend hands over the MoltenVK it bundles.
++    if (context) {
++        if (auto library = context->GetDriverLibrary(); library) {
++            return library;
++        }
+     }
+ #endif
+     auto library = std::make_shared<Common::DynamicLibrary>();

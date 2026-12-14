@@ -1,0 +1,23 @@
+--- a/src/core/arm/dynarmic/arm_dynarmic.cpp
++++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
+@@ -370,6 +370,20 @@
+     config.processor_id = GetID();
+     config.global_monitor = &exclusive_monitor.monitor;
+ 
++#ifdef MADEIRA_AZAHAR
++    // Madeira: code caches come out of the iOS host's JIT pool (oaknut::HostCodeMemory), which all
++    // JITs and the shader JIT share, instead of a 128 MiB reservation each. The JIT made before a
++    // process exists hardly runs; the application core (0) runs the game's main thread. dynarmic
++    // clears a full cache and starts over.
++    if (!current_page_table) {
++        config.code_cache_size = 2 * 1024 * 1024;
++    } else if (GetID() == 0) {
++        config.code_cache_size = 32 * 1024 * 1024;
++    } else {
++        config.code_cache_size = 8 * 1024 * 1024;
++    }
++#endif
++
+     return std::make_unique<Dynarmic::A32::Jit>(config);
+ }
+ 

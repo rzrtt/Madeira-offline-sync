@@ -1,0 +1,30 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -53,8 +53,10 @@
+     set(CMAKE_CXX_ARCHIVE_FINISH "<CMAKE_RANLIB> -no_warning_for_no_symbols -c <TARGET>")
+ 
+     if (IOS)
+-        # Minimum iOS 14
+-        set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")
++        # Minimum iOS 14. Madeira: keep a newer target that the host app passes in.
++        if (NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 14.0)
++            set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")
++        endif()
+ 
+         # Enable searching CMAKE_PREFIX_PATH for bundled dependencies.
+         set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -200,6 +200,12 @@
+ add_subdirectory(network)
+ add_subdirectory(input_common)
+ 
++# Madeira: the iOS host app's bridge (build/azahar-ios/bridge). Added here so that it is compiled
++# with the same definitions and options as the core libraries whose headers it includes.
++if (MADEIRA_BRIDGE_DIR)
++    add_subdirectory("${MADEIRA_BRIDGE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/madeira_bridge")
++endif()
++
+ if (ENABLE_TESTS)
+     add_subdirectory(tests)
+ endif()
