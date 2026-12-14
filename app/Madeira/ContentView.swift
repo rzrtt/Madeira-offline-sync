@@ -1442,7 +1442,10 @@ struct ContentView: View {
     private var sessionBody: some View {
         ZStack {
             Color.black
-            MadeiraMetalView()
+            Group {
+                // A console game draws its own screens (Emulators/ConsoleScreen.swift).
+                if library.activeEntry?.consoleSystem != nil { ConsoleScreenView() } else { MadeiraMetalView() }
+            }
                 .onAppear { TouchControlsHost.attach() }
                 .onReceive(NotificationCenter.default.publisher(
                     for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -2571,6 +2574,8 @@ struct ContentView: View {
     /// applies the entry's launch profile and runs the same full sequence as the
     /// developer interface's buttons.
     private func launchLibraryEntry(_ entry: LibraryEntry) {
+        // A console game starts its emulator core instead of Wine (Emulators/).
+        if entry.consoleSystem != nil { launchConsoleEntry(entry); return }
         // madeira-bcd: a game seen for the first time starts with Madeira's recommended
         // settings (GameRecommendationsApply.swift).
         var entry = entry
@@ -2611,6 +2616,20 @@ struct ContentView: View {
         // continues from here once it is on.
         guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(entry) }) else { return }
         startLibraryEntry(entry)
+    }
+
+    /// Play on a console game (docs/emulators/README.md): one session at a time and
+    /// JIT on Play, as for a Windows game, then its core (ConsoleLaunch) instead of Wine.
+    private func launchConsoleEntry(_ entry: LibraryEntry) {
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0, library.current == nil else {
+            library.error = "A session is already running."; return
+        }
+        if let held = ConsoleLaunch.blocker(entry) {
+            if held.restart { library.restartNotice = held.message } else { library.error = held.message }
+            return
+        }
+        guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { ConsoleLaunch.start(entry) }) else { return }
+        ConsoleLaunch.start(entry)
     }
 
     /// The rest of Play, with JIT on: checks the entry's launch profile and starts it.
@@ -4074,6 +4093,8 @@ enum ControlAction: Codable, Equatable, Hashable {
     /// The text drawn on the control. Menu/View are the XInput names the
     /// layout stores; the buttons themselves read START/SELECT.
     var padFaceLabel: String {
+        // A console session names the buttons as that console does (ConsoleControls).
+        if let name = padName, let console = ConsoleControls.faceLabel(name) { return console }
         switch padName {
         case "Menu": return "START"
         case "View": return "SELECT"
@@ -4616,6 +4637,8 @@ extension ControlAction {
     /// Xbox face colours. Everything else is uncoloured: a wash of tint on every
     /// button would make the four that mean something unreadable.
     var padTint: Color? {
+        // A console's face buttons are not the Xbox colours.
+        if ConsoleControls.activeSystem != nil { return nil }
         switch padName {
         case "A": return Color(red: 0.36, green: 0.76, blue: 0.30)
         case "B": return Color(red: 0.88, green: 0.28, blue: 0.24)

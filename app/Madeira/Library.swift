@@ -358,6 +358,14 @@ struct LibraryEntry: Codable, Identifiable {
     /// is served with a real 16 GB part (ntdll's ios_oversize_reserve), passed on
     /// as this game's `oversize-reserve` line; nil = off, such a reservation fails.
     var largeReservations: Bool?
+    /// A console game (Emulators/, docs/emulators/README.md): its console ("nds",
+    /// "3ds", "switch"; ConsoleSystem) and its game file relative to Documents
+    /// ("consoles/nds/games/Game.nds"). nil for a Windows program.
+    var consoleSystem: String?
+    var consoleGame: String?
+    /// The on-screen layouts the player edited for this console game, by orientation
+    /// ("portrait", "landscape"); nil: the built-in ones (ConsoleControls).
+    var consoleControls: [String: [TouchControl]]?
 
     /// What MadeiraConfig.applyGame writes for this game: the lines its pickers
     /// stand for, then its own config, which wins where both set a key.
@@ -1112,6 +1120,8 @@ final class LibraryModel: ObservableObject {
         }
         resetPhoneResolution()
         applyRecommendations()
+        // The folders of the linked console cores (Emulators/); nothing without a core.
+        ConsoleSystem.prepareFolders()
     }
 
     /// madeira-bcd: games already in the library get Madeira's recommended settings
@@ -1121,7 +1131,8 @@ final class LibraryModel: ObservableObject {
         guard !readOnly else { return }
         var next = entries
         var changed = false
-        for i in next.indices {
+        // Not for console games: the recommendations are Windows settings.
+        for i in next.indices where next[i].consoleSystem == nil {
             if GameRecommendations.prepare(&next[i]) { changed = true }
         }
         if changed { persist(next) }
@@ -1163,7 +1174,8 @@ final class LibraryModel: ObservableObject {
         // madeira-bcd: a game seen for the first time gets Madeira's recommended settings
         // (GameRecommendationsApply.swift): a finished Steam download, a new or saved entry.
         let isNew = !next.contains { $0.id == entry.id || (entry.steamAppID != nil && $0.steamAppID == entry.steamAppID) }
-        GameRecommendations.prepare(&entry, new: isNew)
+        // Not for a console game: the recommendations are Windows settings.
+        if entry.consoleSystem == nil { GameRecommendations.prepare(&entry, new: isNew) }
         // A Steam game has one entry: a details page opened before its card first saved
         // one (refreshSteamMetadata) updates that entry.
         if let i = next.firstIndex(where: { $0.id == entry.id }) ??
@@ -1772,6 +1784,8 @@ final class LibraryModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
     }
     private func poll() {
+        // A console game (Emulators/ConsoleSession.swift): none of the Wine checks below apply.
+        if activeEntry?.consoleSystem != nil { pollConsole(); return }
         let dockStart = DockStartScreen.shared
         if dockStart.active {
             // A Dock start: the desktop's own frames (explorer, the host's console window)
@@ -1824,6 +1838,33 @@ final class LibraryModel: ObservableObject {
             laidOutAfterFirstPresent = true
             MetalBackedView.refreshDisplayMode(reason: "first-present")
         }
+    }
+    /// A console session, every 0.5 s: its picture ends the starting screen, a Quit
+    /// it ignores offers the force close, and ConsoleSession.poll ends it once its
+    /// core returned.
+    private func pollConsole() {
+        guard let session = ConsoleSession.current else {
+            // Still opening: the pool and the core's create() run off the main thread.
+            if launching && !launchSlow && Date().timeIntervalSince(launchStarted) > 30 { launchSlow = true }
+            return
+        }
+        if launching {
+            if session.showing { showGameView(reason: "console") }
+            else if !launchSlow && Date().timeIntervalSince(launchStarted) > 30 { launchSlow = true }
+        } else if sessionMessage == "Starting…" { sessionMessage = "" }
+        if current != nil, !forceCloseOffered, let asked = session.stopAge, asked > Self.forceCloseAfter {
+            forceCloseOffered = true
+            sessionMessage = L("The game did not close. Open the menu to force-close Madeira.")
+            fputs("[console] still running \(Int(Self.forceCloseAfter)) s after Quit; force close offered\n", stderr)
+        }
+        session.poll()
+    }
+    /// A console session ended (Emulators/ConsoleSession.swift): back to the library,
+    /// with the reason when its core failed.
+    func consoleEnded(error reason: String?) {
+        guard current != nil else { return }
+        finish()
+        if let reason { error = reason }
     }
     /// `reason`: what stopped the launch, when the caller knows (the JIT pool's failure).
     /// `offerJIT`: the launch failed because no debugger is attached, so the alert
@@ -1887,6 +1928,13 @@ final class LibraryModel: ObservableObject {
     }
     func requestQuit() {
         LibraryKeyboard.hide()
+        // A console game: its core stops (ConsoleSession); there is no Windows program to ask.
+        if activeEntry?.consoleSystem != nil {
+            if let session = ConsoleSession.current { session.stop() } else { ConsoleLaunch.cancel() }
+            sessionMessage = L("Closing…")
+            menu = false
+            return
+        }
         quitRequested = true
         if quitRequestedAt == nil { quitRequestedAt = Date() }
         // Ask the application to close (Alt+F4) through the normal input queue,
@@ -2874,6 +2922,7 @@ struct LibraryBadges: View {
     /// read from the program before it ran and were often wrong.
     static func formatTexts(_ entry: LibraryEntry, note: String?) -> [String] {
         var texts: [String] = []
+        if let system = entry.console { texts.append(system.shortName) }   // a console game (Emulators/)
         if entry.isBatch { texts.append("Batch") }   // ml1163
         if let note { texts.append(note) }
         return texts
@@ -3490,7 +3539,14 @@ struct LibraryView: View {
                 }
             } label: { Label("Library options", systemImage: "line.3.horizontal.decrease") }
         }
-        ToolbarItem(placement: .topBarTrailing) { Button { browser = true } label: { Label("Add executable", systemImage: "plus") } }
+        ToolbarItem(placement: .topBarTrailing) {
+            // With a console core linked (Emulators/), + also adds that console's games.
+            if ConsoleSystem.linkedSystems.isEmpty {
+                Button { browser = true } label: { Label("Add executable", systemImage: "plus") }
+            } else {
+                ConsoleAddMenu { browser = true }
+            }
+        }
     }
     @ToolbarContentBuilder private var settingsToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -3879,16 +3935,28 @@ private struct LibrarySheets: ViewModifier {
                     model.save(entry); browser = false; selected = model.entries.first { $0.id == entry.id } ?? entry
                 } }
             }
+            // A console's games (Emulators/ConsoleLibrary.swift), when a core is linked.
+            .modifier(ConsoleAddSheet(model: model, selected: $selected))
             .sheet(item: $selected) { entry in
-                // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
-                LibraryDetail(entry: entry, play: { profile in
-                    play(profile)
-                    // Not while Play is still enabling JIT: the session's start, an error, or
-                    // JIT setup closes the page then.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-                        if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
-                    }
-                })
+                if entry.consoleSystem != nil {
+                    // A console game's own page; Play closes it as below.
+                    ConsoleGameDetail(entry: entry, play: { profile in
+                        play(profile)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                            if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
+                        }
+                    })
+                } else {
+                    // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
+                    LibraryDetail(entry: entry, play: { profile in
+                        play(profile)
+                        // Not while Play is still enabling JIT: the session's start, an error, or
+                        // JIT setup closes the page then.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                            if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
+                        }
+                    })
+                }
             }
             .onChange(of: model.current) { _, current in if current != nil { selected = nil } }
             .onChange(of: model.error) { _, error in if error != nil { selected = nil } }
@@ -5661,7 +5729,9 @@ struct LibraryHUD: View {
                 if !model.startingScreen { LibraryFloatingItem(isMenu: true, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.menu {
                     Color.black.opacity(SessionMenuBackground.blur ? 0.3 : 0.5).ignoresSafeArea().onTapGesture { model.menu = false }.transition(.opacity)
-                    (bindsPage ? AnyView(bindsMenu) : assistPage ? AnyView(assistMenu) : AnyView(menu))
+                    // A console game has its own menu (Emulators/ConsoleLibrary.swift).
+                    (model.activeEntry?.consoleSystem != nil ? AnyView(ConsoleSessionMenu())
+                     : bindsPage ? AnyView(bindsMenu) : assistPage ? AnyView(assistMenu) : AnyView(menu))
                         .frame(width: min(460, geo.size.width - 32), height: min(650, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom - 24))
                         .modifier(SessionMenuBackground())
                         .clipShape(RoundedRectangle(cornerRadius: 28))

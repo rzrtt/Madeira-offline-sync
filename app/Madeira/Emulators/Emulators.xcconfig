@@ -1,0 +1,17 @@
+// Console emulator cores (docs/emulators/README.md): the base configuration of
+// the app target's Debug and Release builds, and nothing else.
+//
+// A core is linked when CI passes its static library on the xcodebuild command
+// line, for example
+//   MADEIRA_EMU_MELONDS_LDFLAGS="-Wl,-force_load,$PWD/build/melonds-ios/out/libmelonds_madeira.a"
+// -force_load keeps the core's madeira_emu_<core> table, which no code in the app
+// names: its strong definition replaces the weak stand-in in EmulatorCores.c.
+// Left empty, the stand-in answers NULL and that console does not exist for the app.
+// A core that needs more (libc++ is linked already; MoltenVK for a Vulkan core)
+// adds it to its own variable.
+MADEIRA_EMU_MELONDS_LDFLAGS =
+MADEIRA_EMU_AZAHAR_LDFLAGS =
+MADEIRA_EMU_EDEN_LDFLAGS =
+MADEIRA_EMU_LDFLAGS = $(MADEIRA_EMU_MELONDS_LDFLAGS) $(MADEIRA_EMU_AZAHAR_LDFLAGS) $(MADEIRA_EMU_EDEN_LDFLAGS)
+// The target's own OTHER_LDFLAGS[sdk=iphoneos*] starts with $(inherited), so it adds to this.
+OTHER_LDFLAGS = $(inherited) $(MADEIRA_EMU_LDFLAGS)

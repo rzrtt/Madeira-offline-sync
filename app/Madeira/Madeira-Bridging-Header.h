@@ -111,3 +111,8 @@ int madeira_d3d12_canary_run_log(const char *fixture_dir, const char *dylib_path
  * what was applied, for the [hwinput] log. */
 void madeira_phone_pointer_setup(void);
 const char *madeira_phone_pointer_status(void);
+
+/* Console emulator cores (Emulators/, docs/emulators/README.md): the contract
+ * between Madeira and a core, and the C host side of a console session. */
+#include "Emulators/madeira_emu.h"
+#include "Emulators/EmulatorHost.h"
