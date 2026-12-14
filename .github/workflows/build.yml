@@ -161,6 +161,152 @@ jobs:
           overwrite: true
           retention-days: 1
 
+  melonds:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
+    runs-on: xcode-27
+    env:
+      MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        run: bash tools/build/ci-input-key.sh
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-melonds-ios-${{ hashFiles('build/melonds-ios/build.sh', 'build/melonds-ios/bridge/**', 'build/melonds-ios/patches/**', 'app/Madeira/Emulators/madeira_emu.h') }}
+          path: build/melonds-ios/out
+      # Optional core (docs/emulators/README.md): when its build fails or runs out
+      # of time, nothing is kept and the app is built without this console.
+      - name: Build melonDS for iOS
+        id: build
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 100
+        run: |
+          brew install ninja || true
+          build/melonds-ios/build.sh
+      - if: steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: build/melonds-ios/out
+      - name: Retain melonDS outputs for this run
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-melonds-${{ steps.sdk.outputs.key }}
+          path: build/melonds-ios/out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  azahar:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
+    runs-on: xcode-27
+    env:
+      MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
+    timeout-minutes: 240
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        run: bash tools/build/ci-input-key.sh
+      - id: key
+        run: echo "key=azahar-ios-${{ hashFiles('build/azahar-ios/**', 'app/Madeira/Emulators/madeira_emu.h') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.key.outputs.key }}
+          path: build/azahar-ios/out
+      # Optional core (docs/emulators/README.md): when its build fails or runs out
+      # of time, nothing is kept and the app is built without this console.
+      - name: Build Azahar (Nintendo 3DS) for iOS
+        id: build
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 210
+        run: |
+          brew install cmake ninja || true
+          build/azahar-ios/build.sh
+      - if: steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: build/azahar-ios/out
+      - name: Retain Azahar (Nintendo 3DS) outputs for this run
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-azahar-${{ steps.sdk.outputs.key }}
+          path: build/azahar-ios/out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  eden:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
+    runs-on: xcode-27
+    env:
+      MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
+    timeout-minutes: 360
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        run: bash tools/build/ci-input-key.sh
+      - id: key
+        run: echo "key=eden-ios-${{ hashFiles('build/eden-ios/build.sh', 'build/eden-ios/patches/**', 'build/eden-ios/bridge/**', 'app/Madeira/Emulators/madeira_emu.h') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.key.outputs.key }}
+          path: |
+            app/Madeira/libmadeira_eden.a
+            app/Madeira/libmadeira_eden.ldflags
+            app/Madeira/libmadeira_eden.version
+            app/Madeira/licenses/eden
+      # Optional core (docs/emulators/README.md): when its build fails or runs out
+      # of time, nothing is kept and the app is built without this console.
+      - name: Build Eden (Nintendo Switch) for iOS
+        id: build
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 330
+        run: |
+          brew install cmake ninja glslang autoconf make coreutils || true
+          build/eden-ios/build.sh
+      - if: steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: |
+            app/Madeira/libmadeira_eden.a
+            app/Madeira/libmadeira_eden.ldflags
+            app/Madeira/libmadeira_eden.version
+            app/Madeira/licenses/eden
+      - name: Retain Eden (Nintendo Switch) outputs for this run
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-eden-${{ steps.sdk.outputs.key }}
+          path: |
+            app/Madeira/libmadeira_eden.a
+            app/Madeira/libmadeira_eden.ldflags
+            app/Madeira/libmadeira_eden.version
+            app/Madeira/licenses/eden
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
   i386:
     needs: plan
     if: needs.plan.outputs.reuse != 'true'
@@ -257,8 +403,9 @@ jobs:
           retention-days: 1
 
   app:
-    needs: [plan, llvm, fex, i386, runtime]
-    if: needs.plan.outputs.reuse != 'true'
+    needs: [plan, llvm, fex, i386, runtime, melonds, azahar, eden]
+    # The console cores are optional: the app job runs whatever became of them.
+    if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && needs.llvm.result == 'success' && needs.fex.result == 'success' && needs.i386.result == 'success' && needs.runtime.result == 'success' }}
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -293,6 +440,47 @@ jobs:
         with:
           key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.i386.outputs.key }}
           path: app/Madeira/i386-windows
+      # Console cores (docs/emulators/README.md): each is linked when its library is here.
+      - id: cache-melonds
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-melonds-ios-${{ hashFiles('build/melonds-ios/build.sh', 'build/melonds-ios/bridge/**', 'build/melonds-ios/patches/**', 'app/Madeira/Emulators/madeira_emu.h') }}
+          path: build/melonds-ios/out
+      - id: cache-azahar
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.azahar.outputs.key }}
+          path: build/azahar-ios/out
+      - id: cache-eden
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.eden.outputs.key }}
+          path: |
+            app/Madeira/libmadeira_eden.a
+            app/Madeira/libmadeira_eden.ldflags
+            app/Madeira/libmadeira_eden.version
+            app/Madeira/licenses/eden
+      - name: Recover melonDS outputs from this run
+        if: steps.cache-melonds.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: native-melonds-${{ needs.plan.outputs.sdk }}
+          path: build/melonds-ios/out
+      - name: Recover Azahar outputs from this run
+        if: steps.cache-azahar.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: native-azahar-${{ needs.plan.outputs.sdk }}
+          path: build/azahar-ios/out
+      - name: Recover Eden outputs from this run
+        if: steps.cache-eden.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: native-eden-${{ needs.plan.outputs.sdk }}
+          path: app/Madeira
       # These artifacts belong to this workflow run and the planned SDK.
       - name: Recover LLVM outputs from this run
         if: steps.cache-llvm.outputs.cache-hit != 'true'

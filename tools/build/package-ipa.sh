@@ -28,6 +28,29 @@ python3 "$ROOT/tools/build/runtime-components.py" verify all
 rm -rf "$DERIVED" "$DIST/Payload"
 mkdir -p "$DIST"
 
+# Console emulator cores (docs/emulators/README.md). CI builds each one when it
+# can; a core whose library is missing is left out, and its console does not
+# appear in the app. The settings go on the xcodebuild command line, because
+# Emulators.xcconfig sets them empty; -force_load keeps each core's table.
+emu_settings=()
+melonds="$ROOT/build/melonds-ios/out"
+if [[ -f "$melonds/libmelonds.a" ]]; then
+  emu_settings+=("MADEIRA_EMU_MELONDS_LDFLAGS=-Wl,-force_load,$melonds/libmelonds.a")
+  rm -rf "$ROOT/app/Madeira/licenses/melonds"
+  cp -R "$melonds/licenses" "$ROOT/app/Madeira/licenses/melonds"
+fi
+azahar="$ROOT/build/azahar-ios/out"
+if [[ -f "$azahar/libmadeira_azahar.a" ]]; then
+  emu_settings+=("MADEIRA_EMU_AZAHAR_LDFLAGS=$(sed "s#<dir>#$azahar#" "$azahar/LINKFLAGS")")
+  rm -rf "$ROOT/app/Madeira/licenses/azahar"
+  cp -R "$azahar/licenses" "$ROOT/app/Madeira/licenses/azahar"
+fi
+eden="$ROOT/app/Madeira/libmadeira_eden.a"
+if [[ -f "$eden" ]]; then
+  emu_settings+=("MADEIRA_EMU_EDEN_LDFLAGS=-Wl,-force_load,$eden $(cat "${eden%.a}.ldflags" 2>/dev/null || true)")
+fi
+echo "Console cores: ${emu_settings[*]:-none}"
+
 xcodebuild \
   -project "$ROOT/app/Madeira.xcodeproj" \
   -scheme Madeira \
@@ -39,9 +62,12 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY='' \
+  ${emu_settings[@]+"${emu_settings[@]}"} \
   build
 
 [[ -d "$APP" ]] || { echo "ERROR: xcodebuild succeeded but Madeira.app is missing" >&2; exit 1; }
+# Which console tables made it in ("weak" is the empty stand-in of EmulatorCores.c).
+nm -m "$APP/Madeira" 2>/dev/null | grep -E '_madeira_emu_(melonds|azahar|eden)$' || true
 
 python3 "$ROOT/tools/build/runtime-components.py" bundle "$APP"
 

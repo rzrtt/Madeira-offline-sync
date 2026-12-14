@@ -226,3 +226,15 @@ __pycache__/
 
 # Verified runtime component caches
 .runtime-cache/
+
+# Console emulator cores (docs/emulators/README.md): build outputs and the
+# licence folders tools/build/package-ipa.sh fills when a core is linked.
+/app/Madeira/libmadeira_eden.a
+/app/Madeira/libmadeira_eden.ldflags
+/app/Madeira/libmadeira_eden.version
+/app/Madeira/licenses/eden/
+/app/Madeira/licenses/melonds/
+/app/Madeira/licenses/azahar/
+/research/eden/
+/build/eden-ios/obj/
+/build/eden-ios/cpm-cache/
