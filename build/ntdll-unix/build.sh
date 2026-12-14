@@ -169,10 +169,26 @@ if [ ${#GNUTLS_DEFS[@]} -gt 0 ]; then
 fi
 # OpenGL: opengl32's unix side (wrappers + generated thunks). It dispatches to
 # win32u's WGL layer, whose iOS driver is build/win32u-unix/opengl_ios.c.
+# patches/wine-opengl-winios.patch must be in the tree: virtual_ios.c binds the
+# wow64 table below for 32-bit callers, and upstream's thunks read every guest
+# pointer, the TEB32 first, as a raw 32-bit address (a SEGV at 0x302fdc in the
+# first wgl call of a 32-bit program). patches/apply.sh skips it when applied.
+bash "$REPO_ROOT/patches/apply.sh"
 compile_unixlib "$WINE_SRC/dlls/opengl32/unix_wgl.c" "opengl32_wgl" "opengl32" \
     -I"$WINE_SRC/dlls/opengl32"
 compile_unixlib "$WINE_SRC/dlls/opengl32/unix_thunks.c" "opengl32_thunks" "opengl32" \
     -I"$WINE_SRC/dlls/opengl32"
+# The patched thunks convert guest pointers with ios_wow_host_ptr(), which
+# references ios_wow_base(); the unpatched ones never do. Refuse to link a
+# wow64 table that would treat a 32-bit guest address as a host address.
+for obj in opengl32_wgl opengl32_thunks; do
+    [ -f "$OBJ_DIR/$obj.o" ] || continue   # a failed compile is reported below
+    xcrun nm "$OBJ_DIR/$obj.o" | grep -Eq '[[:space:]]_ios_wow_base$' || {
+        echo "ERROR: $obj.o has opengl32's wow64 thunks without the guest window" >&2
+        echo "       base (patches/wine-opengl-winios.patch is not in $WINE_SRC)." >&2
+        exit 1
+    }
+done
 # Vulkan: winevulkan's unix side (instance/device wrappers + generated thunks).
 # It dispatches to win32u's Vulkan layer (build/win32u-unix/vulkan_ios.c), which
 # loads the session's Vulkan library (MADEIRA_VULKAN_LIBRARY; off by default).

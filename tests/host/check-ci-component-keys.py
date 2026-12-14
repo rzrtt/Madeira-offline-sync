@@ -56,6 +56,11 @@ cases = {
     'fex-inner-recipe': ('build/fex-ios/build.sh', {'fex', 'ipa'}),
     'docs': ('BUILDING.md', {'ipa'}),
     'workflow': ('.github/workflows/build.yml', {'ipa'}),
+    # patches/apply.sh puts patches/wine-*.patch into the wine tree before every
+    # Wine build: a changed Wine patch is a changed Wine source, like the pin.
+    'wine-patch': ('patches/wine-opengl-winios.patch', {'wine-host', 'i386', 'dxmt', 'ipa'}),
+    'wine-patch-script': ('patches/apply.sh', {'wine-host', 'i386', 'dxmt', 'ipa'}),
+    'wine-patch-notes': ('patches/README.md', {'ipa'}),
 }
 files = {path: path for path, _ in cases.values() if not path.startswith('pin:')}
 pins = {name: name for name in ['FEX', 'wine', 'dxmt']}

@@ -42,6 +42,10 @@ LOG="$B/madeira-i386-build.log"
 
 [ -x "$STRIP" ] || { echo "llvm-mingw not found at $TC (docs/BUILDING.md)" >&2; exit 1; }
 
+# This repository's Wine changes (patches/README.md) go in before configure,
+# like build-wine.sh's trees: the i386 farm is built from the same sources.
+bash "$R/patches/apply.sh"
+
 # ---------------------------------------------------------------- configure
 # Its own tree, like build-arm64ec: reconfiguring build-macos with an extra
 # arch would regenerate every module Makefile the ntdll-unix build relies on.

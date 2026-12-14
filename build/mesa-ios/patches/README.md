@@ -1,6 +1,6 @@
 # Mesa patches
 
-Numbered patches (`0001-...` to `0008-...`) are for the OSMesa + Zink build of Mesa 25.0.7
+Numbered patches (`0001-...` to `0010-...`) are for the OSMesa + Zink build of Mesa 25.0.7
 (`build/mesa-ios/build.sh`). Patches named `kosmickrisp-ios-*` are for the KosmicKrisp Vulkan
 driver build of Mesa 26.2.4 (`build/mesa-ios/build-kosmickrisp.sh`, `docs/KOSMICKRISP.md`). Each
 script applies only its own set. All patches change Mesa code and are offered under Mesa's
@@ -20,6 +20,18 @@ licence (MIT).
   the incomplete texture sampled as opaque black (Mewgenics, #566). OSMesa now turns the
   option on; a GPU with BC keeps the native formats. `MADEIRA_GL_COMPRESSED_FALLBACK=0` turns it
   off.
+- `0010-zink-moltenvk-resolve-in-shader.patch`: Apple GPUs render many color formats
+  multisampled that Metal cannot resolve: 8-bit snorm, 16-bit unorm and snorm, 32-bit float and
+  integer formats. MoltenVK refuses `vkCmdResolveImage` into them with
+  `VK_ERROR_FEATURE_NOT_PRESENT`, which breaks the whole command buffer: `vkEndCommandBuffer`
+  fails, every later command is dropped and `glFinish` never returns. Hacknet (FNA) resolves a
+  multisampled `GL_RGBA16` target every frame and stayed black after its first frame. On MoltenVK,
+  `glBlitFramebuffer` resolves now use `vkCmdResolveImage` only for the formats Apple GPUs resolve
+  (8-bit unorm and sRGB, 16-bit float, RGB10A2, RG11B10F); the rest go through u_blitter, which
+  averages the samples in a shader. The first such resolve logs
+  `ZINK: Madeira: resolving <format> in a shader`. `MADEIRA_ZINK_SHADER_RESOLVE=0` turns this off;
+  `=1` uses the shader for every color resolve, on any driver. Render-pass resolves
+  (`GL_EXT_multisampled_render_to_texture`) are not covered.
 - `kosmickrisp-ios-0001-wsi-metal-no-display-sync-on-ios.patch`: the Metal WSI sets
   `CAMetalLayer.displaySyncEnabled`, which iOS does not have. On iOS it is skipped, so an
   immediate-mode swapchain presents with vsync.

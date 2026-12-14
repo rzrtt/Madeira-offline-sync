@@ -29,6 +29,8 @@
       "tools/build/runtime-components.json",
       "build/windows-runtime/**",
       "build/wine-pe/**",
+      "patches/apply.sh",
+      "patches/wine-*.patch",
       "build/fex-arm64ec/**",
       "build/fex-wow64/**",
       "build/fex-patches/**",
