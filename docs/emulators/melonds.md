@@ -4,14 +4,15 @@ Status 2026-12-14: **builds and passes its host test on Linux; not yet built for
 the app or run on a device.** `build/melonds-ios/build.sh` builds melonDS 1.1's emulator core and
 Madeira's bridge into `libmelonds.a`, which implements the emulator-core contract
 `app/Madeira/Emulators/madeira_emu.h` (ABI 1). The first version runs melonDS's interpreter and
-software 3D renderer. The ARM64 JIT is not wired up yet (see "JIT").
+software 3D renderer. melonDS's ARM64 JIT, wired to the host's JIT pool, is built only on request
+and off until a game's config says `jit = 1` (see "JIT").
 
 **Licence problem, before any release with melonDS in it: see "Licences".**
 
 ## What is in the library
 
 - melonDS's emulator core (`src/` of melonDS, without the Qt/SDL frontend, the OpenGL renderers,
-  the GDB stub and the JIT), teakra (the DSi DSP, part of the core) and the bridge
+  the GDB stub and, by default, the JIT), teakra (the DSi DSP, part of the core) and the bridge
   (`build/melonds-ios/bridge/madeira_melonds.cpp`).
 - All of it is prelinked into one object (`ld -r`) that exports only `madeira_emu_melonds()`;
   every other symbol is local. melonDS carries C code whose names other parts of the app also use
@@ -40,8 +41,11 @@ MELONDS_TARGET=host build/melonds-ios/build.sh   # this machine, for the host te
   library passed its checks, so a failed build leaves no output.
 - Work files in `build/melonds-ios/work/` (the verified source tar, the patched tree, the CMake
   build). Both folders are ignored by git. `MELONDS_WORK` and `MELONDS_OUT` move them.
-- `MELONDS_JIT=1` is for the JIT patch (not there yet); `MELONDS_SANITIZE=address,undefined` is
-  for host builds.
+- `MELONDS_JIT=1` compiles the JIT in (ARM64 only, see "JIT"); `MELONDS_SANITIZE=address,undefined`
+  is for host builds; `MELONDS_HOST_CROSS=aarch64-linux-gnu` cross-compiles a host build on Linux
+  (for the JIT test under qemu-aarch64).
+- build.sh fails unless `madeira_emu_melonds` is the only exported symbol, and if the library
+  imports `mprotect`, `pthread_jit_write_protect_np`, `sigaction`, `shm_open` or `vm_protect`.
 
 ## In CI
 
@@ -156,13 +160,23 @@ second.
 
 ## JIT
 
-Not wired up yet. melonDS's ARM64 JIT allocates its code memory with `MAP_JIT` and toggles
-`pthread_jit_write_protect_np` on Apple, and with the JIT compiled in, melonDS keeps the emulated
-memory in `shm_open` mappings even when the JIT is off; neither is allowed by the contract. The
-plan: a patch (`build/melonds-ios/patches/`) that takes the code memory from `host->jit_alloc`
-(writes through the RW alias, `host->jit_invalidate` on the RX range after each block), uses plain
-anonymous memory for the emulated RAM, installs no fault handler (no fastmem), and stays off
-until a game's config says `jit = 1`.
+Wired up, tested on Linux (aarch64 under qemu), **not yet on a device**, so it is off twice:
+
+- **Built only with `MELONDS_JIT=1`.** The default library (and CI) has no JIT. To try it on an
+  iPad, change the default in `build/melonds-ios/build.sh` (`JIT="${MELONDS_JIT:-0}"` to `1`);
+  the CI cache key follows build.sh. A JIT build costs memory even with the JIT off: melonDS's
+  block tables (`ARMJIT`, inside `NDS`) take about 75 MB, all of it touched at every reset, and
+  every write to emulated memory checks them, which makes the interpreter a little slower.
+- **Used only with `jit = 1`** in the game's config, and only when the host's pool gives at least
+  8 MB (the bridge asks for 32, then 16, then 8 MB); otherwise a warning and the interpreter.
+
+`patches/0003-jit-app-code-memory.patch` (details in `patches/README.md`) makes melonDS keep the
+contract: code memory only from `host->jit_alloc`, code written through the RW alias and run at
+RX, `host->jit_invalidate` on the RX range of every block (and of the trampolines, and of the
+whole region after a reset); no `MAP_JIT`, no `pthread_jit_write_protect_np`, no `mprotect`, no
+fault handler, no fast memory (as upstream on Apple), and plain private memory for the emulated
+RAM instead of `shm_open`. The memory goes back with `host->jit_free` after melonDS is destroyed.
+`jit_block_size` sets the longest block (32 instructions by default).
 
 ## Licences
 
@@ -170,8 +184,8 @@ melonDS is GPL-3.0-or-later (Copyright 2016-2025 melonDS team, https://melonds.k
 Its parts in this library: teakra (MIT, Weiyi Wang), blip_buf (LGPL-2.1-or-later, Shay Green),
 FatFs (ChaN's 1-clause BSD-style licence), xxHash (BSD-2-Clause, Yann Collet), tiny-AES-c
 (Unlicense), SHA-1 (public domain, Steve Reid) and FreeBIOS (BSD-style, Gilead Kutnick 2013).
-The JIT, when added, brings Dolphin's ARM64 emitter (GPL-2.0-or-later). All are compatible with
-GPL-3.0; build.sh copies their texts to `out/licenses/`. The bridge and Madeira's patches are
+A JIT build adds Dolphin's ARM64 emitter (GPL-2.0-or-later). All are compatible with GPL-3.0;
+build.sh copies their texts to `out/licenses/`. The bridge and Madeira's patches are
 GPL-3.0-or-later.
 
 **The problem.** Madeira's own code is GPL-3.0-or-later with an additional permission
@@ -199,9 +213,17 @@ in `docs/LICENSING.md` has settled this, an app with melonDS linked in should no
   round trip (the ROM's frame counter goes back); bad and cut-off states refused with the game
   going on; a loaded state not written over the `.sav`; a 100-byte save kept as `.bak`; stop,
   destroy, destroy without run. `--sanitize` runs the same with AddressSanitizer and UBSan.
-- Not verified: the iOS build (Xcode, Apple's `ld -r` with `-exported_symbol`), linking into the
-  app, and anything on an iPad: speed of the interpreter on device, real games, touch and audio
-  through the app's host. The JIT does not exist yet.
+- JIT, `check-melonds-core.py --jit`: build.sh with `MELONDS_JIT=1` cross-compiles for aarch64
+  Linux (gcc 13); the harness, run under qemu-aarch64 8.2, gives the library a JIT pool like the
+  app's (a memfd mapped twice, RW and RX) and runs the first session with `jit = 1`: the same
+  checks pass with the JIT on (paced at 59.5 frames a second, even under qemu), 51
+  `jit_invalidate` calls fell inside the pool, the core never wrote to the RX view (it is mapped
+  without write permission), and `jit_free` got the memory back at destroy; the later sessions
+  run the JIT build with the JIT off.
+- Not verified: the iOS build (Xcode, Apple's `ld -r` with `-exported_symbol`; with
+  `MELONDS_JIT=1` it was never compiled against the iOS SDK), linking into the app, and anything
+  on an iPad: speed of the interpreter on device, the JIT with the real pool, real games, touch
+  and audio through the app's host.
 
 ## Not offered (first version)
 

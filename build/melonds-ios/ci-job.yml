@@ -16,7 +16,8 @@
 # melonDS is optional (app/Madeira/Emulators/madeira_emu.h): when its build
 # fails, the job still succeeds without build/melonds-ios/out, nothing is
 # cached, and the app is built without melonDS. build.sh writes out/ only
-# after the library passed its checks.
+# after the library passed its checks. The JIT is not built here: build.sh's
+# default is MELONDS_JIT=0 (docs/emulators/melonds.md, "JIT").
 
 jobs:
   melonds:
