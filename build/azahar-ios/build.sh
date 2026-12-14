@@ -150,7 +150,7 @@ if [ "$GLOBALS" != "_madeira_emu_azahar" ]; then
     echo "$GLOBALS" | head -n 20 >&2
     exit 1
 fi
-FORBIDDEN="$(xcrun nm -u "$M/madeira_azahar.o" | grep -E '^_(mprotect|pthread_jit_write_protect_np|vm_protect|mach_vm_protect|vm_remap|mach_vm_remap)$' || true)"
+FORBIDDEN="$(xcrun nm -u "$M/madeira_azahar.o" | awk '{print $NF}' | grep -E '^_(mprotect|pthread_jit_write_protect_np|vm_protect|mach_vm_protect|vm_remap|mach_vm_remap)$' || true)"
 if [ -n "$FORBIDDEN" ]; then
     echo "the core calls $FORBIDDEN itself; executable memory must come from host->jit_alloc" >&2
     exit 1
