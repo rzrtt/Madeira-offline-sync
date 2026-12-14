@@ -22,12 +22,17 @@ with the ARM target, or the network for the first source fetch is missing):
     of a state's save memory); stop and destroy.
 
 Options: --sanitize builds and runs with AddressSanitizer and UBSan.
+--jit (Linux) builds melonDS's ARM64 JIT in (patches/0003) and runs the
+harness with a JIT pool like the app's, two views of the same pages, and
+"jit = 1"; on an x86-64 machine it cross-compiles for aarch64 and runs under
+qemu-aarch64, and skips (exit 0) without aarch64-linux-gnu-g++ or qemu.
 The first run fetches melonDS (13 MB) and builds it in
 build/melonds-ios/work (MELONDS_WORK overrides); later runs reuse it.
 The iOS output folder build/melonds-ios/out is never touched.
 """
 from pathlib import Path
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -76,6 +81,21 @@ check('ci-job.yml uploads native-melonds-<sdk key>', 'name: native-melonds-${{ s
 
 # ---- Runtime checks ----
 sanitize = '--sanitize' in sys.argv[1:]
+jit = '--jit' in sys.argv[1:]
+cross = None          # GNU triple of a cross toolchain for the JIT build
+runner = []           # how to start the harness (qemu-aarch64 for a cross build)
+if jit:
+    if sanitize or not sys.platform.startswith('linux'):
+        print('SKIP runtime checks: --jit runs on Linux, without --sanitize')
+        finish()
+    if platform.machine() not in ('aarch64', 'arm64'):
+        cross = 'aarch64-linux-gnu'
+        tools = [f'{cross}-gcc', f'{cross}-g++', 'qemu-aarch64']
+        if not all(shutil.which(t) for t in tools) or not Path(f'/usr/{cross}/lib').is_dir():
+            print('SKIP runtime checks: --jit on this machine needs ' + ', '.join(tools))
+            finish()
+        # The cross toolchain's own libraries (libstdc++.so.6 and the loader)
+        runner = ['qemu-aarch64', '-L', f'/usr/{cross}']
 cmake = shutil.which('cmake')
 cc = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
 cxx = shutil.which('c++') or shutil.which('clang++') or shutil.which('g++')
@@ -96,14 +116,19 @@ if not arm:
     finish()
 
 work = Path(os.environ.get('MELONDS_WORK') or HERE / 'work')
-out = work / ('out-host-san' if sanitize else 'out-host')
+out = work / ('out-host-san' if sanitize else 'out-host-jit' if jit else 'out-host')
 env = dict(os.environ, MELONDS_TARGET='host', MELONDS_WORK=str(work), MELONDS_OUT=str(out))
 env.pop('MELONDS_JIT', None)
+env.pop('MELONDS_HOST_CROSS', None)
+if jit:
+    env['MELONDS_JIT'] = '1'
+if cross:
+    env['MELONDS_HOST_CROSS'] = cross
 if sanitize:
     env['MELONDS_SANITIZE'] = 'address,undefined'
 else:
     env.pop('MELONDS_SANITIZE', None)
-print(f'building melonDS for this machine in {work} ...', flush=True)
+print(f'building melonDS{" with its JIT" if jit else ""} for {cross or "this machine"} in {work} ...', flush=True)
 result = subprocess.run(['bash', str(HERE / 'build.sh')], env=env, capture_output=True, text=True)
 log = result.stdout + result.stderr
 if result.returncode != 0:
@@ -113,12 +138,13 @@ if result.returncode != 0:
         print(log[-2000:])
         finish()
     print(log[-6000:])
-check('build.sh MELONDS_TARGET=host builds libmelonds.a', result.returncode == 0)
+check('build.sh MELONDS_TARGET=host' + (' MELONDS_JIT=1' if jit else '') + ' builds libmelonds.a',
+      result.returncode == 0)
 if result.returncode != 0:
     finish()
 
 lib = out / 'libmelonds.a'
-nm = ['nm', '-gU'] if sys.platform == 'darwin' else ['nm', '-g', '--defined-only']
+nm = ['nm', '-gU'] if sys.platform == 'darwin' else [f'{cross}-nm' if cross else 'nm', '-g', '--defined-only']
 exported = subprocess.run(nm + [str(lib)], capture_output=True, text=True).stdout
 names = sorted({line.split()[-1] for line in exported.splitlines() if len(line.split()) >= 3})
 check('libmelonds.a exports only madeira_emu_melonds', names in (['madeira_emu_melonds'], ['_madeira_emu_melonds']))
@@ -140,7 +166,8 @@ with tempfile.TemporaryDirectory(prefix='melonds-check-') as tmp:
     flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-g'] if sanitize else ['-O1']
     runtime = ['-lc++'] if sys.platform == 'darwin' else ['-lstdc++', '-lm', '-lpthread']
     harness = tmp / 'harness'
-    built = subprocess.run([cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra', *flags,
+    built = subprocess.run([f'{cross}-gcc' if cross else cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L',
+                            '-Wall', '-Wextra', *flags,
                             '-I', str(R / 'app/Madeira/Emulators'), str(HERE / 'tests/harness.c'),
                             str(lib), *runtime, '-o', str(harness)], capture_output=True, text=True)
     check('harness.c compiles and links against libmelonds.a alone', built.returncode == 0)
@@ -149,10 +176,16 @@ with tempfile.TemporaryDirectory(prefix='melonds-check-') as tmp:
         finish()
     (tmp / 'work').mkdir()
     run_env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1', UBSAN_OPTIONS='print_stacktrace=1')
-    if sanitize:
+    for name in ('MELONDS_TEST_SLOW', 'MELONDS_TEST_JIT', 'MELONDS_TEST_EMULATED'):
+        run_env.pop(name, None)
+    if sanitize or runner:
         run_env['MELONDS_TEST_SLOW'] = '1'
+    if jit:
+        run_env['MELONDS_TEST_JIT'] = '1'
+    if runner:
+        run_env['MELONDS_TEST_EMULATED'] = '1'
     try:
-        ran = subprocess.run([str(harness), str(rom), str(dsionly), str(tmp / 'work')], env=run_env,
+        ran = subprocess.run([*runner, str(harness), str(rom), str(dsionly), str(tmp / 'work')], env=run_env,
                              capture_output=True, text=True, timeout=900)
         output = ran.stdout + ran.stderr
         code = ran.returncode
@@ -162,7 +195,8 @@ with tempfile.TemporaryDirectory(prefix='melonds-check-') as tmp:
     for line in output.splitlines():
         if line.startswith(('ok ', 'FAIL', '     ', 'PASS')) or 'Sanitizer' in line or 'runtime error' in line:
             print('  ' + line)
-    check('the harness passes' + (' under ASan and UBSan' if sanitize else ''), code == 0)
+    check('the harness passes' + (' under ASan and UBSan' if sanitize else '')
+          + (' with the JIT' if jit else '') + (' under qemu-aarch64' if runner else ''), code == 0)
     if sanitize:
         check('no sanitizer report', 'Sanitizer' not in output and 'runtime error' not in output)
 finish()

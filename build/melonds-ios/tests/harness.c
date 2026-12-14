@@ -7,7 +7,15 @@
  * Prints one "ok" or "FAIL" line per check; exits 1 if any check failed.
  * Run by tests/host/check-melonds-core.py. C on purpose: the library carries
  * its own copies of C++ library code, made local by the prelink.
+ *
+ * MELONDS_TEST_JIT=1 (Linux, a library built with MELONDS_JIT=1): the host
+ * offers a JIT pool like the app's, two views of the same pages, and the
+ * first session runs with "jit = 1". MELONDS_TEST_EMULATED=1 says the
+ * harness runs under qemu-user (see jit_invalidate).
  */
+#ifdef __linux__
+#define _GNU_SOURCE                /* memfd_create */
+#endif
 #include "madeira_emu.h"
 
 #include <errno.h>
@@ -16,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -54,7 +63,7 @@ typedef struct {
     int last_screen;
     unsigned long audio_frames;
     int bad_audio;
-    int log_lines, warnings, errors, config_warnings, newline_in_log;
+    int log_lines, warnings, errors, config_warnings, newline_in_log, jit_on;
     char last_error[512];
 } host_state;
 
@@ -103,7 +112,102 @@ static void on_log(void *user, int level, const char *line)
         snprintf(s->last_error, sizeof(s->last_error), "%s", line);
     }
     if (strstr(line, "config: ")) s->config_warnings++;
+    if (strstr(line, "melonDS: JIT on")) s->jit_on = 1;
     pthread_mutex_unlock(&s->mutex);
+}
+
+/* ---- A JIT pool like the app's: two views of the same pages ---- */
+
+typedef struct {
+    int enabled, emulated;
+    pthread_mutex_t mutex;
+    unsigned char *rx, *rw;
+    size_t size;
+    unsigned allocs, frees, bad_frees, invalidates, outside;
+} jit_pool;
+
+static jit_pool jp = {0, 0, PTHREAD_MUTEX_INITIALIZER, NULL, NULL, 0, 0, 0, 0, 0, 0};
+
+static size_t pool_pages(size_t size)
+{
+    return (size + 16383) & ~(size_t)16383;
+}
+
+static void *jit_alloc(void *user, size_t size, void **rw)
+{
+    (void)user;
+    size = pool_pages(size);
+    void *x = MAP_FAILED, *w = MAP_FAILED;
+#ifdef __linux__
+    int fd = memfd_create("melonds-jit", 0);
+    if (fd >= 0)
+    {
+        if (ftruncate(fd, (off_t)size) == 0)
+        {
+            w = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            x = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+        }
+        close(fd);
+    }
+#endif
+    pthread_mutex_lock(&jp.mutex);
+    int busy = jp.rx != NULL;
+    if (x != MAP_FAILED && w != MAP_FAILED && !busy)
+    {
+        jp.rx = x;
+        jp.rw = w;
+        jp.size = size;
+        jp.allocs++;
+    }
+    pthread_mutex_unlock(&jp.mutex);
+    if (x == MAP_FAILED || w == MAP_FAILED || busy)
+    {
+        if (x != MAP_FAILED) munmap(x, size);
+        if (w != MAP_FAILED) munmap(w, size);
+        return NULL;
+    }
+    *rw = w;
+    return x;
+}
+
+static void jit_free(void *user, void *rx, size_t size)
+{
+    (void)user;
+    pthread_mutex_lock(&jp.mutex);
+    if (rx && rx == jp.rx && pool_pages(size) == jp.size)
+    {
+        munmap(jp.rx, jp.size);
+        munmap(jp.rw, jp.size);
+        jp.rx = jp.rw = NULL;
+        jp.frees++;
+    }
+    else
+    {
+        jp.bad_frees++;
+    }
+    pthread_mutex_unlock(&jp.mutex);
+}
+
+static void jit_invalidate(void *user, void *rx, size_t size)
+{
+    (void)user;
+    unsigned char *p = rx;
+    pthread_mutex_lock(&jp.mutex);
+    jp.invalidates++;
+    if (!jp.rx || p < jp.rx || size > jp.size || (size_t)(p - jp.rx) > jp.size - size) jp.outside++;
+    pthread_mutex_unlock(&jp.mutex);
+    __builtin___clear_cache((char *)p, (char *)p + size);
+    if (jp.emulated)
+    {
+        /* qemu-user only notices new code written to the pages it translated
+         * through the same view; taking execute permission away and giving
+         * it back makes it drop its translations of the range. */
+        uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+        uintptr_t a = (uintptr_t)p & ~(page - 1);
+        uintptr_t b = ((uintptr_t)p + size + page - 1) & ~(page - 1);
+        mprotect((void *)a, b - a, PROT_READ);
+        mprotect((void *)a, b - a, PROT_READ | PROT_EXEC);
+    }
 }
 
 static madeira_emu_host make_host(void)
@@ -114,6 +218,12 @@ static madeira_emu_host make_host(void)
     host.video_frame = on_video;
     host.audio = on_audio;
     host.log = on_log;
+    if (jp.enabled)
+    {
+        host.jit_alloc = jit_alloc;
+        host.jit_free = jit_free;
+        host.jit_invalidate = jit_invalidate;
+    }
     return host;
 }
 
@@ -260,6 +370,15 @@ int main(int argc, char **argv)
     pthread_mutex_init(&hs.mutex, NULL);
     pthread_cond_init(&hs.cond, NULL);
     hs.last_screen = 1;
+    jp.enabled = getenv("MELONDS_TEST_JIT") != NULL;
+    jp.emulated = getenv("MELONDS_TEST_EMULATED") != NULL;
+#ifndef __linux__
+    if (jp.enabled)
+    {
+        fprintf(stderr, "MELONDS_TEST_JIT needs Linux (memfd_create)\n");
+        return 2;
+    }
+#endif
 
     char data[1024], cache[1024], other[1024], path[1200], error[512];
     snprintf(data, sizeof(data), "%s/data", work);
@@ -312,14 +431,16 @@ int main(int argc, char **argv)
     (void)host;
 
     /* A session */
-    const char *config =
-        "# a comment\n"
-        "nickname = Madeira\n"
-        "language = german\n"
-        "audio_rate = 48000\n"
-        "threaded_3d = yes\n"
-        "bogus_key = 1\n"
-        "direct_boot = maybe\n";
+    char config[512];
+    snprintf(config, sizeof(config), "%s%s",
+             "# a comment\n"
+             "nickname = Madeira\n"
+             "language = german\n"
+             "audio_rate = 48000\n"
+             "threaded_3d = yes\n"
+             "bogus_key = 1\n"
+             "direct_boot = maybe\n",
+             jp.enabled ? "jit = 1\n" : "");
     madeira_emu *emu = create(core, rom, data, cache, config, error, sizeof(error));
     check("create with the test ROM", emu != NULL);
     if (!emu)
@@ -328,6 +449,8 @@ int main(int argc, char **argv)
         return 1;
     }
     check("two config lines are reported, the rest accepted", hs.config_warnings == 2);
+    if (jp.enabled)
+        check("jit = 1: the JIT is on, its code memory from the host's pool", hs.jit_on && jp.allocs == 1);
     float rect[4];
     check("touch_screen_rect is false (software video)", !core->touch_screen_rect(emu, rect));
     core->surface_resized(emu, 1024, 768);
@@ -462,8 +585,16 @@ int main(int argc, char **argv)
     core->stop(emu);
     pthread_join(thread, NULL);
     check("run() returns 0 after stop()", r.result == 0);
+    unsigned invalidates = jp.invalidates;
     core->destroy(emu);
     check("no log line carries a newline", !hs.newline_in_log);
+    if (jp.enabled)
+    {
+        printf("     %u jit_invalidate calls while running\n", invalidates);
+        check("compiled code was made visible with jit_invalidate, inside the pool",
+              invalidates >= 20 && jp.outside == 0);
+        check("destroy gave the code memory back", jp.frees == 1 && jp.bad_frees == 0 && jp.rx == NULL);
+    }
 
     /* A second session finds the save */
     emu = create(core, rom, data, cache, NULL, error, sizeof(error));
