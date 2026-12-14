@@ -1,0 +1,50 @@
+# Proposed job for .github/workflows/build.yml, under `jobs:` (the coordinator
+# integrates it; this file is not a workflow). Modelled on the fex job: it
+# builds app/Madeira/libmadeira_eden.a once per input key and hands it to the
+# app job through the cache, or through this run's artifact. The key covers
+# every build input: build.sh (which pins the Eden commit), the patches, the
+# bridge and the host/core contract. continue-on-error: the app builds without
+# Eden (the weak stand-in) until this feasibility build is known to work.
+  eden:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
+    runs-on: xcode-27
+    continue-on-error: true
+    env:
+      MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
+    timeout-minutes: 360
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        run: bash tools/build/ci-input-key.sh
+      - id: key
+        run: echo "key=eden-ios-${{ hashFiles('build/eden-ios/build.sh', 'build/eden-ios/patches/**', 'build/eden-ios/bridge/**', 'app/Madeira/Emulators/madeira_emu.h') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.key.outputs.key }}
+          path: |
+            app/Madeira/libmadeira_eden.a
+            app/Madeira/libmadeira_eden.ldflags
+            app/Madeira/libmadeira_eden.version
+            app/Madeira/licenses/eden
+      - name: Build Eden for iOS
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          brew install cmake ninja glslang autoconf make coreutils || true
+          build/eden-ios/build.sh
+      - name: Retain Eden outputs for this run
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-eden-${{ steps.sdk.outputs.key }}
+          path: |
+            app/Madeira/libmadeira_eden.a
+            app/Madeira/libmadeira_eden.ldflags
+            app/Madeira/libmadeira_eden.version
+            app/Madeira/licenses/eden
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
