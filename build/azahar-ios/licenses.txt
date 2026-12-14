@@ -1,0 +1,30 @@
+# Licence texts that build.sh copies to out/licenses/: <name in out/licenses> <path in Azahar's source>.
+# Azahar itself and every library from its externals/ that the core libraries link on iOS arm64.
+# httplib, nlohmann/json and microprofile carry their licences (MIT, MIT, Unlicense) in their headers.
+azahar-LICENSE.txt LICENSE.txt
+azahar-gplv2.txt misc/licenses/gplv2.txt
+boost-LICENSE_1_0.txt externals/boost/LICENSE_1_0.txt
+cryptopp-LICENSE externals/cryptopp/LICENSE
+dds-ktx-LICENSE externals/dds-ktx/LICENSE
+dynarmic-LICENSE.txt externals/dynarmic/LICENSE.txt
+mcl-LICENSE externals/dynarmic/externals/mcl/LICENSE
+robin-map-LICENSE externals/dynarmic/externals/robin-map/LICENSE
+enet-LICENSE externals/enet/LICENSE
+faad2-COPYING externals/faad2/faad2/COPYING
+fmt-LICENSE externals/fmt/LICENSE
+glslang-LICENSE.txt externals/glslang/LICENSE.txt
+libressl-COPYING externals/libressl/COPYING
+lodepng-LICENSE externals/lodepng/lodepng/LICENSE
+microtar-LICENSE externals/microtar/LICENSE
+nihstro-license.txt externals/nihstro/license.txt
+oaknut-LICENSE externals/oaknut/LICENSE
+open-source-archives-Readme.md externals/open_source_archives/Readme.md
+sirit-LICENSE.txt externals/sirit/sirit/LICENSE.txt
+soundtouch-COPYING.TXT externals/soundtouch/COPYING.TXT
+spirv-headers-LICENSE externals/spirv-headers/LICENSE
+spirv-tools-LICENSE externals/spirv-tools/LICENSE
+teakra-LICENSE externals/teakra/LICENSE
+vma-LICENSE.txt externals/vma/LICENSE.txt
+vulkan-headers-LICENSE.md externals/vulkan-headers/LICENSE.md
+xxhash-LICENSE externals/xxHash/LICENSE
+zstd-LICENSE externals/zstd/LICENSE
