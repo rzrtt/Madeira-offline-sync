@@ -1,0 +1,339 @@
+Subject: [PATCH] dynarmic: code cache in memory the embedder supplies
+
+iOS gives an app executable memory only as two views of debugger-prepared
+pages: code is written through a RW alias and runs at the RX address. The
+arm64 backend now keeps separate write and execute pointers (oaknut already
+supports them), takes its code cache from Dynarmic::SetExternalCodeMemory
+when set, and calls its invalidate instead of mprotect/MAP_JIT. On iOS the
+C++ spin lock uses atomics (no executable memory at static init) and the
+generic exception handler is used (no fastmem).
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/src/dynarmic/src/dynarmic/CMakeLists.txt b/src/dynarmic/src/dynarmic/CMakeLists.txt
+index cc1cbcbe..dd5d8b9f 100644
+--- a/src/dynarmic/src/dynarmic/CMakeLists.txt
++++ b/src/dynarmic/src/dynarmic/CMakeLists.txt
+@@ -71,6 +71,7 @@ add_library(dynarmic STATIC
+     frontend/decoder/matcher.h
+     frontend/imm.cpp
+     frontend/imm.h
++    interface/code_memory.h
+     interface/halt_reason.h
+     interface/exclusive_monitor.h
+     interface/optimization_flags.h
+@@ -212,6 +213,8 @@ if ("arm64" IN_LIST ARCHITECTURE)
+         backend/arm64/abi.h
+         backend/arm64/address_space.cpp
+         backend/arm64/address_space.h
++        backend/arm64/code_memory.cpp
++        backend/arm64/code_memory.h
+         backend/arm64/devirtualize.h
+         backend/arm64/emit_arm64.cpp
+         backend/arm64/emit_arm64.h
+@@ -325,6 +328,10 @@ endif()
+ 
+ if (WIN32)
+     target_sources(dynarmic PRIVATE backend/exception_handler_windows.cpp)
++elseif (IOS)
++    # No fastmem on iOS (16 KiB host pages): the JIT goes through the page table
++    # and installs no fault handler.
++    target_sources(dynarmic PRIVATE backend/exception_handler_generic.cpp)
+ elseif (APPLE)
+     find_path(MACH_EXC_DEFS_DIR "mach/mach_exc.defs")
+     if (NOT MACH_EXC_DEFS_DIR)
+diff --git a/src/dynarmic/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
+index 947c50f4..dfbbb9b0 100644
+--- a/src/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
+@@ -26,14 +26,17 @@ namespace Dynarmic::Backend::Arm64 {
+ 
+ AddressSpace::AddressSpace(std::size_t code_cache_size)
+     : ir_block{IR::LocationDescriptor{0}}
+-    , code_cache_size(code_cache_size)
+     , mem(code_cache_size)
+-    , code(mem.ptr(), mem.ptr())
++    , code_cache_size(mem.size())
++    , code(mem.wptr(), mem.xptr())
+     , fastmem_manager(exception_handler)
+ {
+     ASSERT(code_cache_size <= 128 * 1024 * 1024 && "code_cache_size > 128 MiB not currently supported");
+ 
+-    exception_handler.Register(mem, code_cache_size);
++    // External code memory comes with no fault handling: such hosts use the generic handler.
++    if (oaknut::CodeBlock* const block = mem.block()) {
++        exception_handler.Register(*block, this->code_cache_size);
++    }
+     exception_handler.SetFastmemCallback([this](u64 host_pc) {
+         return FastmemCallback(host_pc);
+     });
+@@ -135,7 +138,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, target] : block_info.relocations) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.xptr()};
+         c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
+ 
+         switch (target) {
+@@ -275,7 +278,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, type] : block_relocations_list) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.xptr()};
+         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+ 
+         switch (type) {
+diff --git a/src/dynarmic/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/src/dynarmic/backend/arm64/address_space.h
+index 755b05bd..30cd2744 100644
+--- a/src/dynarmic/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/src/dynarmic/backend/arm64/address_space.h
+@@ -17,6 +17,7 @@
+ #include "common/container/unordered_map.h"
+ #include "common/container/unordered_set.h"
+ 
++#include "dynarmic/backend/arm64/code_memory.h"
+ #include "dynarmic/backend/arm64/emit_arm64.h"
+ #include "dynarmic/backend/arm64/fastmem.h"
+ #include "dynarmic/interface/halt_reason.h"
+@@ -70,8 +71,8 @@ protected:
+     FakeCall FastmemCallback(u64 host_pc);
+ 
+     IR::Block ir_block;
++    CodeMemory mem;
+     const std::size_t code_cache_size;
+-    oaknut::CodeBlock mem;
+     oaknut::CodeGenerator code;
+ 
+     // A IR::LocationDescriptor will have one current CodePtr.
+diff --git a/src/dynarmic/src/dynarmic/backend/arm64/code_memory.cpp b/src/dynarmic/src/dynarmic/backend/arm64/code_memory.cpp
+new file mode 100644
+index 00000000..d97712f5
+--- /dev/null
++++ b/src/dynarmic/src/dynarmic/backend/arm64/code_memory.cpp
+@@ -0,0 +1,82 @@
++// SPDX-FileCopyrightText: Copyright 2026 Madeira contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "dynarmic/backend/arm64/code_memory.h"
++
++#include <algorithm>
++#include <mutex>
++#include <new>
++
++namespace Dynarmic {
++
++namespace {
++std::mutex external_mutex;
++ExternalCodeMemory external_memory{};
++}  // namespace
++
++void SetExternalCodeMemory(const ExternalCodeMemory* memory) {
++    std::scoped_lock lock{external_mutex};
++    external_memory = memory ? *memory : ExternalCodeMemory{};
++}
++
++namespace Backend::Arm64 {
++
++CodeMemory::CodeMemory(std::size_t size) {
++    {
++        std::scoped_lock lock{external_mutex};
++        external = external_memory;
++    }
++
++    if (external.allocate == nullptr) {
++        own = std::make_unique<oaknut::CodeBlock>(size);
++        wmem = xmem = own->ptr();
++        usable_size = reserved_size = size;
++        return;
++    }
++
++    std::size_t reserved = size;
++    void* rw = nullptr;
++    void* const rx = external.allocate(external.user, &reserved, &rw);
++    if (rx == nullptr || rw == nullptr || reserved == 0) {
++        throw std::bad_alloc{};
++    }
++    wmem = static_cast<u32*>(rw);
++    xmem = static_cast<u32*>(rx);
++    reserved_size = reserved;
++    usable_size = std::min(size, reserved);
++}
++
++CodeMemory::~CodeMemory() {
++    if (!own && xmem != nullptr && external.release != nullptr) {
++        external.release(external.user, xmem, reserved_size);
++    }
++}
++
++void CodeMemory::protect() {
++    // The two views of external memory keep their permissions.
++    if (own) {
++        own->protect();
++    }
++}
++
++void CodeMemory::unprotect() {
++    if (own) {
++        own->unprotect();
++    }
++}
++
++void CodeMemory::invalidate(u32* code, std::size_t size) {
++    if (own) {
++        own->invalidate(code, size);
++    } else if (external.invalidate != nullptr) {
++        external.invalidate(external.user, code, size);
++    }
++}
++
++void CodeMemory::invalidate_all() {
++    invalidate(xmem, usable_size);
++}
++
++}  // namespace Backend::Arm64
++
++}  // namespace Dynarmic
+diff --git a/src/dynarmic/src/dynarmic/backend/arm64/code_memory.h b/src/dynarmic/src/dynarmic/backend/arm64/code_memory.h
+new file mode 100644
+index 00000000..9d48f271
+--- /dev/null
++++ b/src/dynarmic/src/dynarmic/backend/arm64/code_memory.h
+@@ -0,0 +1,51 @@
++// SPDX-FileCopyrightText: Copyright 2026 Madeira contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <cstddef>
++#include <memory>
++
++#include <oaknut/code_block.hpp>
++
++#include "common/common_types.h"
++#include "dynarmic/interface/code_memory.h"
++
++namespace Dynarmic::Backend::Arm64 {
++
++/// The code cache of one JIT: an oaknut::CodeBlock the JIT maps itself, or the two views of
++/// memory from the application's ExternalCodeMemory. Code is written at wptr() and runs at
++/// xptr(); for an oaknut::CodeBlock both are the same address.
++class CodeMemory {
++public:
++    explicit CodeMemory(std::size_t size);
++    ~CodeMemory();
++
++    CodeMemory(const CodeMemory&) = delete;
++    CodeMemory& operator=(const CodeMemory&) = delete;
++    CodeMemory(CodeMemory&&) = delete;
++    CodeMemory& operator=(CodeMemory&&) = delete;
++
++    u32* wptr() const { return wmem; }
++    u32* xptr() const { return xmem; }
++    /// Usable bytes: what was asked for, or less when the external memory had less.
++    std::size_t size() const { return usable_size; }
++    /// The oaknut block, or nullptr for external memory.
++    oaknut::CodeBlock* block() const { return own.get(); }
++
++    void protect();
++    void unprotect();
++    /// Code at [code, code + size) (executable addresses) was written through wptr().
++    void invalidate(u32* code, std::size_t size);
++    void invalidate_all();
++
++private:
++    std::unique_ptr<oaknut::CodeBlock> own;
++    ExternalCodeMemory external{};
++    u32* wmem = nullptr;
++    u32* xmem = nullptr;
++    std::size_t usable_size = 0;
++    std::size_t reserved_size = 0;
++};
++
++}  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/src/dynarmic/common/spin_lock_arm64.cpp b/src/dynarmic/src/dynarmic/common/spin_lock_arm64.cpp
+index 7833b654..4d58b64e 100644
+--- a/src/dynarmic/src/dynarmic/common/spin_lock_arm64.cpp
++++ b/src/dynarmic/src/dynarmic/common/spin_lock_arm64.cpp
+@@ -5,6 +5,10 @@
+ 
+ #include <mutex>
+ 
++#if defined(__APPLE__)
++#    include <TargetConditionals.h>
++#endif
++
+ #include <oaknut/code_block.hpp>
+ #include <oaknut/oaknut.hpp>
+ 
+@@ -35,6 +39,28 @@ void EmitSpinLockUnlock(oaknut::CodeGenerator& code, oaknut::XReg ptr) {
+     code.STLR(WZR, ptr);
+ }
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++
++// iOS gives a process no executable memory of its own outside the JIT's code cache, so the
++// lock taken from C++ is built from atomics. It works with the emitted lock above: both move
++// the word from 0 to 1 with acquire semantics and release it by storing 0.
++
++void SpinLock::Lock() noexcept {
++    int expected = 0;
++    while (!__atomic_compare_exchange_n(&storage, &expected, 1, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
++        while (__atomic_load_n(&storage, __ATOMIC_RELAXED) != 0) {
++            __asm__ volatile("yield");
++        }
++        expected = 0;
++    }
++}
++
++void SpinLock::Unlock() noexcept {
++    __atomic_store_n(&storage, 0, __ATOMIC_RELEASE);
++}
++
++#else
++
+ namespace {
+ 
+ struct SpinLockImpl {
+@@ -83,4 +109,6 @@ void SpinLock::Unlock() noexcept {
+     impl.unlock(&storage);
+ }
+ 
++#endif
++
+ }  // namespace Dynarmic
+diff --git a/src/dynarmic/src/dynarmic/interface/code_memory.h b/src/dynarmic/src/dynarmic/interface/code_memory.h
+new file mode 100644
+index 00000000..c1cd328a
+--- /dev/null
++++ b/src/dynarmic/src/dynarmic/interface/code_memory.h
+@@ -0,0 +1,28 @@
++// SPDX-FileCopyrightText: Copyright 2026 Madeira contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <cstddef>
++
++namespace Dynarmic {
++
++/// Executable memory supplied by the application that embeds dynarmic, for hosts that give a
++/// process executable memory only as two views of the same pages: one writable, one executable
++/// (iOS, where a debugger prepares the pool). Only the arm64 backend uses it.
++struct ExternalCodeMemory {
++    void* user = nullptr;
++    /// Reserves up to *size bytes. Returns the executable view, writes the writable view to *rw
++    /// and the number of bytes reserved to *size; nullptr when nothing is left.
++    void* (*allocate)(void* user, std::size_t* size, void** rw) = nullptr;
++    /// Returns what allocate reserved (the executable view and the size it reported).
++    void (*release)(void* user, void* rx, std::size_t size) = nullptr;
++    /// Makes code written through the writable view visible at [rx, rx + size).
++    void (*invalidate)(void* user, void* rx, std::size_t size) = nullptr;
++};
++
++/// Process-wide. Set it before the first JIT is created; nullptr restores the default (memory
++/// each JIT maps itself). JITs created earlier keep the memory they have.
++void SetExternalCodeMemory(const ExternalCodeMemory* memory);
++
++}  // namespace Dynarmic
