@@ -81,7 +81,7 @@ enum ConsoleSystem: String, CaseIterable, Identifiable {
         switch self {
         case .nds: return 64
         case .n3ds: return 256
-        case .nswitch: return 896
+        case .nswitch: return 384  // Eden: 320-384 MB of dynarmic code caches (docs/emulators/eden.md)
         }
     }
 

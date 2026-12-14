@@ -74,7 +74,7 @@ version, emulator options, Remove (the file, saves and states stay).
    console's controls on screen, and goes off the main thread.
 3. `ConsoleJIT.take`: the first console game of the app run takes the JIT pool
    through the debugger (`StikJITHelper.allocatePool`), sized for the largest
-   linked core (DS 64 MB, 3DS 256 MB, Switch 896 MB), detaches the debugger at
+   linked core (DS 64 MB, 3DS 256 MB, Switch 384 MB), detaches the debugger at
    once and restores the network the JIT shortcut changed, as the Windows path
    does. The pool's holes are excluded. Later console games reuse the pool.
 4. `madeira_console_create/open/run`: the core's `create()` gets the game, the
