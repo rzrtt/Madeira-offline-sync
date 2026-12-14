@@ -3595,6 +3595,8 @@ struct ContentView: View {
             // Offline play (docs/OFFLINE_SYNC.md): Valve's client asks for its offline sign-in at
             // once when the app could not reach Steam a moment ago; Play online signs in online.
             DockOffline.requestOverride = online ? false : SteamOwnedLibrary.shared.dockOfflineRequest()
+            logStore.log("[library-args] Dock start app=\(game.id): '\(LaunchArgumentText.plain(profile?.arguments ?? "").prefix(200))'"
+                         + (profile == nil ? " (no library entry)" : ""))
             MadeiraDock.configure(game, launchOption: launchOption, arguments: LaunchArgumentText.plain(profile?.arguments ?? ""))
             // "Steam starts" (DockStartProgram): the chosen program takes the place of the
             // one Steam's launch entry names, or the kept launcher goes back. No session runs.

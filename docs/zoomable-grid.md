@@ -76,7 +76,7 @@ while the setting is off.
   returns the best resident bitmap for that game at once, the exact size replaces
   it in place; misses fetch the same candidate URLs as the SwiftUI cards, are
   downsampled with ImageIO off the main thread and kept on disk
-  (`Caches/madeira-covers/`, capped at 300 MB, least recently used removed first).
+  (`Application Support/madeira-covers/`, capped at 300 MB, least recently used removed first; iOS does not clear it when storage runs low, and it is left out of backups. A folder an older build kept in `Caches/` moves over once).
   A not-downloaded game's cover carries the blur spot (`LibraryCoverSpot`), baked
   once at the widest bucket and kept as its own disk copy beside the plain one;
   every bucket after that downsamples the baked copy, so a zoom or a re-decode

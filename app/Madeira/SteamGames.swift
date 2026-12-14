@@ -689,7 +689,7 @@ struct SteamGameArtwork: View {
                 if !notDownloaded {
                     Image(systemName: "gamecontroller.fill").font(.largeTitle).foregroundStyle(.secondary)
                 }
-                AsyncImage(url: index < urls.count ? urls[index] : nil) { phase in
+                CachedAsyncImage(url: index < urls.count ? urls[index] : nil) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFill()

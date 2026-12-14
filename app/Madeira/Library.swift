@@ -1102,6 +1102,9 @@ final class LibraryModel: ObservableObject {
                 let doc = try JSONDecoder().decode(Document.self, from: Data(contentsOf: file))
                 guard doc.version == 1 else { throw LibraryError.message("This library uses a newer format.") }
                 entries = doc.entries
+                let withArguments = entries.filter { !$0.arguments.isEmpty }
+                LogStore.shared.log("[library-args] loaded \(entries.count) entries; with launch arguments: "
+                                    + (withArguments.isEmpty ? "none" : withArguments.map { "\($0.title) '\($0.arguments.prefix(200))'" }.joined(separator: ", ")))
             } catch {
                 readOnly = true
                 self.error = "Library could not be opened. The original file was preserved. " + error.localizedDescription
@@ -1152,7 +1155,8 @@ final class LibraryModel: ObservableObject {
         LibraryController.shared.configure(enabled: allowed, ownsInput: allowed)
     }
 
-    func save(_ entry: LibraryEntry, metadata: Bool = false) {
+    /// `caller` and `line` name who saved, for the [library-args] lines below.
+    func save(_ entry: LibraryEntry, metadata: Bool = false, caller: String = #fileID, line: Int = #line) {
         guard !readOnly else { error = "The library file could not be read. Preserve or repair it before making changes."; return }
         var next = entries
         var entry = entry
@@ -1175,8 +1179,15 @@ final class LibraryModel: ObservableObject {
                 entry.metadataChecked = next[i].metadataChecked
                 entry.metadataRevision = next[i].metadataRevision
             }
+            // Diagnostics: a game's launch arguments went missing after starts; every change is logged with who made it.
+            if next[i].arguments != entry.arguments {
+                LogStore.shared.log("[library-args] \(entry.title): '\(next[i].arguments.prefix(200))' -> '\(entry.arguments.prefix(200))' from \(caller):\(line)")
+            }
             next[i] = entry
-        } else { next.append(entry) }
+        } else {
+            LogStore.shared.log("[library-args] \(entry.title): new entry, arguments '\(entry.arguments.prefix(200))' from \(caller):\(line)")
+            next.append(entry)
+        }
         persist(next, metadata: metadata ? [entry.id] : nil)
     }
     func remove(_ id: UUID) {
@@ -1376,6 +1387,9 @@ final class LibraryModel: ObservableObject {
     @discardableResult
     private func persist(_ next: [LibraryEntry], wait: Bool = false, metadata: Set<UUID>? = nil) -> Bool {
         guard !readOnly else { return false }
+        for gone in entries where !gone.arguments.isEmpty && !next.contains(where: { $0.id == gone.id }) {
+            LogStore.shared.log("[library-args] \(gone.title): entry with arguments '\(gone.arguments.prefix(200))' removed")
+        }
         // The background writer and the change log belong to the new grid; with it off, the library is written as it always was.
         if !LibraryGridArm.enabled {
             LibraryFileWriter.drain()   // a snapshot queued while the setting was on lands before this one
@@ -2370,7 +2384,7 @@ struct LibraryArtwork: View {
                 Image(uiImage: image).resizable().scaledToFill()
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
             } else if let id = entry.steamID ?? entry.steamAppID {   // a store match, else the Steam game itself
-                AsyncImage(url: backdrop ? SteamCatalog.hero(id) : SteamCatalog.cover(id)) { image in
+                CachedAsyncImage(url: backdrop ? SteamCatalog.hero(id) : SteamCatalog.cover(id)) { image in
                     image.resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
                 } placeholder: { Color.clear }
@@ -2751,10 +2765,9 @@ enum AmbientArtwork {
         return small
     }
 
+    /// Through RemoteArt: the copy kept on disk works offline and is not downloaded again.
     private static func fetch(_ url: URL) async -> UIImage? {
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return UIImage(data: data)
+        await RemoteArt.shared.image(for: url)
     }
 }
 
@@ -4597,6 +4610,8 @@ struct LibraryDetail: View {
                 migrateEntryOptions()
                 prepareRecommendation()
                 reloadBCD()
+                LogStore.shared.log("[library-args] details \(entry.title): '\(entry.arguments.prefix(200))'"
+                                    + (model.entries.contains(where: { $0.id == entry.id }) ? "" : " (not saved yet)"))
             }
         }
         .sheet(isPresented: $shareSetup) { GameSetupShareSheet(entry: entry) }
@@ -6801,8 +6816,8 @@ private struct LaunchFloodShape: Shape {
     private func fetch(_ url: URL?, into keyPath: ReferenceWritableKeyPath<LaunchCurtain, UIImage?>, appID: Int) {
         guard let url else { return }
         Task { [weak self] in
-            guard let fetched = try? await URLSession.shared.data(from: url), let img = UIImage(data: fetched.0),
-                  let self, self.imageAppID == appID else { return }
+            // Through RemoteArt: the copy kept on disk works offline and is not downloaded again.
+            guard let img = await RemoteArt.shared.image(for: url), let self, self.imageAppID == appID else { return }
             self[keyPath: keyPath] = img
             if keyPath == \LaunchCurtain.heroImage, let hv = self.heroView, hv.image == nil { hv.image = img }
         }
