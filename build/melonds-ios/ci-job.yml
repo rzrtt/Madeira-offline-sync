@@ -1,0 +1,67 @@
+# The melonDS job for .github/workflows/build.yml, kept here until it is
+# merged there; this file is not run by itself. Indentation is build.yml's,
+# so the parts paste in unchanged.
+#
+# 1. `jobs.melonds` below goes under `jobs:` in build.yml, next to `fex`.
+# 2. The app job: `melonds` joins its `needs:`
+#      needs: [plan, llvm, fex, i386, runtime, melonds]
+#    and `app-steps` below go in after its `cache-i386` step. The first three
+#    `key:` lines of the app job must stay llvm, fex, i386
+#    (tests/host/check-ci-component-keys.py).
+# 3. tests/host/check-build-inputs.py counts lines of build.yml; with this
+#    job, 'run: bash tools/build/ci-input-key.sh' occurs 8 times (now 7) and
+#    'MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}' 7 times (now 6).
+# 4. Linking libmelonds.a into the app: docs/emulators/melonds.md, "Integration".
+#
+# melonDS is optional (app/Madeira/Emulators/madeira_emu.h): when its build
+# fails, the job still succeeds without build/melonds-ios/out, nothing is
+# cached, and the app is built without melonDS. build.sh writes out/ only
+# after the library passed its checks.
+
+jobs:
+  melonds:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
+    runs-on: xcode-27
+    env:
+      MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        run: bash tools/build/ci-input-key.sh
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-melonds-ios-${{ hashFiles('build/melonds-ios/build.sh', 'build/melonds-ios/bridge/**', 'build/melonds-ios/patches/**', 'app/Madeira/Emulators/madeira_emu.h') }}
+          path: build/melonds-ios/out
+      - name: Build melonDS for iOS
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          brew install ninja || true
+          build/melonds-ios/build.sh
+      - name: Retain melonDS outputs for this run
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-melonds-${{ steps.sdk.outputs.key }}
+          path: build/melonds-ios/out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+# In the app job, after the cache-i386 step:
+app-steps:
+      - id: cache-melonds
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-melonds-ios-${{ hashFiles('build/melonds-ios/build.sh', 'build/melonds-ios/bridge/**', 'build/melonds-ios/patches/**', 'app/Madeira/Emulators/madeira_emu.h') }}
+          path: build/melonds-ios/out
+      - name: Recover melonDS outputs from this run
+        if: steps.cache-melonds.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: native-melonds-${{ needs.plan.outputs.sdk }}
+          path: build/melonds-ios/out
