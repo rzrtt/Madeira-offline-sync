@@ -24,7 +24,10 @@
 #                         tests/host/check-melonds-core.py
 #   MELONDS_JIT=1         compile melonDS's ARM64 JIT in, wired to the host's
 #                         JIT pool; still off until a game's config says
-#                         "jit = 1" (iOS only; default 0)
+#                         "jit = 1" (ARM64 only; default 0)
+#   MELONDS_HOST_CROSS=aarch64-linux-gnu   host builds on Linux: cross-compile
+#                         with that GNU toolchain (to test the JIT under
+#                         qemu-aarch64 on an x86-64 machine)
 #   MELONDS_SANITIZE=address,undefined   host builds: sanitizer flags
 #   MELONDS_WORK, MELONDS_OUT   work and output folders (defaults below)
 set -euo pipefail
@@ -42,6 +45,7 @@ WORK="${MELONDS_WORK:-$HERE/work}"
 OUT="${MELONDS_OUT:-$HERE/out}"
 TARGET="${MELONDS_TARGET:-ios}"
 JIT="${MELONDS_JIT:-0}"
+CROSS="${MELONDS_HOST_CROSS:-}"
 SANITIZE="${MELONDS_SANITIZE:-}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 HEADER="$R/app/Madeira/Emulators/madeira_emu.h"
@@ -54,9 +58,16 @@ case "$JIT" in
     0|1) ;;
     *) echo "MELONDS_JIT must be 0 or 1, not $JIT" >&2; exit 1 ;;
 esac
-if [ "$JIT" = 1 ] && [ "$TARGET" != ios ]; then
-    echo "MELONDS_JIT=1 is for iOS builds: the JIT patch targets the host's JIT pool" >&2
+if [ -n "$CROSS" ] && { [ "$TARGET" != host ] || [ "$(uname)" != Linux ]; }; then
+    echo "MELONDS_HOST_CROSS is for host builds on Linux" >&2
     exit 1
+fi
+if [ "$JIT" = 1 ] && [ "$TARGET" = host ]; then
+    case "${CROSS:-$(uname -m)}" in
+        aarch64*|arm64*) ;;
+        *) echo "MELONDS_JIT=1 needs ARM64; on another machine set MELONDS_HOST_CROSS=aarch64-linux-gnu" >&2
+           exit 1 ;;
+    esac
 fi
 if [ -n "$SANITIZE" ] && [ "$TARGET" != host ]; then
     echo "MELONDS_SANITIZE is for host builds" >&2
@@ -106,7 +117,9 @@ for p in ${PATCHES[@]+"${PATCHES[@]}"}; do
 done
 SRC="$WORK/src"
 if [ "$(cat "$SRC/.madeira-stamp" 2>/dev/null || true)" != "$STAMP" ]; then
-    rm -rf "$SRC" "$SRC.part"
+    # Extracted files keep the commit's times: objects built from a file that
+    # a patch no longer changes would look newer than it, so they go too.
+    rm -rf "$SRC" "$SRC.part" "$WORK"/obj-*
     mkdir -p "$SRC.part"
     tar -xf "$TARBALL" -C "$SRC.part"
     for p in ${PATCHES[@]+"${PATCHES[@]}"}; do
@@ -119,7 +132,7 @@ fi
 
 # ---- Configure and build: bridge, core, teakra ----
 SHORT="${MELONDS_COMMIT:0:7}"
-B="$WORK/obj-$TARGET$([ "$JIT" = 1 ] && echo -jit || true)$([ -n "$SANITIZE" ] && echo -san || true)"
+B="$WORK/obj-$TARGET${CROSS:+-$CROSS}$([ "$JIT" = 1 ] && echo -jit || true)$([ -n "$SANITIZE" ] && echo -san || true)"
 GEN="Unix Makefiles"
 command -v ninja >/dev/null 2>&1 && GEN=Ninja
 CMAKE_ARGS=(
@@ -141,11 +154,21 @@ if [ "$TARGET" = ios ]; then
         -DCMAKE_C_FLAGS=-gline-tables-only
         -DCMAKE_CXX_FLAGS=-gline-tables-only
     )
-elif [ -n "$SANITIZE" ]; then
-    CMAKE_ARGS+=(
-        -DCMAKE_C_FLAGS="-fsanitize=$SANITIZE -fno-omit-frame-pointer -g"
-        -DCMAKE_CXX_FLAGS="-fsanitize=$SANITIZE -fno-omit-frame-pointer -g"
-    )
+else
+    if [ -n "$CROSS" ]; then
+        CMAKE_ARGS+=(
+            -DCMAKE_SYSTEM_NAME=Linux
+            -DCMAKE_SYSTEM_PROCESSOR="${CROSS%%-*}"
+            -DCMAKE_C_COMPILER="$CROSS-gcc"
+            -DCMAKE_CXX_COMPILER="$CROSS-g++"
+        )
+    fi
+    if [ -n "$SANITIZE" ]; then
+        CMAKE_ARGS+=(
+            -DCMAKE_C_FLAGS="-fsanitize=$SANITIZE -fno-omit-frame-pointer -g"
+            -DCMAKE_CXX_FLAGS="-fsanitize=$SANITIZE -fno-omit-frame-pointer -g"
+        )
+    fi
 fi
 cmake -S "$HERE/bridge" -B "$B" "${CMAKE_ARGS[@]}"
 cmake --build "$B" --target madeira_melonds core teakra --parallel "$JOBS"
@@ -167,22 +190,34 @@ if [ "$TARGET" = ios ]; then
         -Wl,-exported_symbol,_madeira_emu_melonds -Wl,-all_load "${LIBS[@]}" -o "$OBJ"
     xcrun -sdk iphoneos libtool -static -o "$B/libmelonds.a" "$OBJ"
     EXPORTED="$(xcrun nm -gU "$OBJ" | awk 'NF >= 3 { print $3 }' | sort -u)"
+    IMPORTED="$(xcrun nm -u "$OBJ")"
     WANT=_madeira_emu_melonds
 elif [ "$(uname)" = Darwin ]; then
     clang++ -r -nostdlib -Wl,-exported_symbol,_madeira_emu_melonds -Wl,-all_load "${LIBS[@]}" -o "$OBJ"
     libtool -static -o "$B/libmelonds.a" "$OBJ"
     EXPORTED="$(nm -gU "$OBJ" | awk 'NF >= 3 { print $3 }' | sort -u)"
+    IMPORTED="$(nm -u "$OBJ")"
     WANT=_madeira_emu_melonds
 else
-    ld -r -o "$B/melonds-all.o" --whole-archive "${LIBS[@]}" --no-whole-archive
-    objcopy --keep-global-symbol=madeira_emu_melonds "$B/melonds-all.o" "$OBJ"
-    ar rcs "$B/libmelonds.a" "$OBJ"
-    EXPORTED="$(nm -g --defined-only "$OBJ" | awk 'NF >= 3 { print $3 }' | sort -u)"
+    T="${CROSS:+$CROSS-}"
+    "${T}ld" -r -o "$B/melonds-all.o" --whole-archive "${LIBS[@]}" --no-whole-archive
+    "${T}objcopy" --keep-global-symbol=madeira_emu_melonds "$B/melonds-all.o" "$OBJ"
+    "${T}ar" rcs "$B/libmelonds.a" "$OBJ"
+    EXPORTED="$("${T}nm" -g --defined-only "$OBJ" | awk 'NF >= 3 { print $3 }' | sort -u)"
+    IMPORTED="$("${T}nm" -u "$OBJ")"
     WANT=madeira_emu_melonds
 fi
 if [ "$EXPORTED" != "$WANT" ]; then
     echo "libmelonds.a must export only $WANT; it exports:" >&2
     echo "$EXPORTED" >&2
+    exit 1
+fi
+# The contract ("Generated code"): code memory only from the host's JIT pool,
+# so no page protection, no write-protect switching and no fault handler.
+FORBIDDEN="$(echo "$IMPORTED" | awk 'NF { print $NF }' | sed 's/^_//' |
+    grep -xE 'mprotect|pthread_jit_write_protect_np|sigaction|shm_open|vm_protect|mach_vm_protect' || true)"
+if [ -n "$FORBIDDEN" ]; then
+    echo "libmelonds.a must not call:" $FORBIDDEN >&2
     exit 1
 fi
 
@@ -210,7 +245,9 @@ fi
     printf 'patches:'
     for p in ${PATCHES[@]+"${PATCHES[@]}"}; do printf ' %s' "$(basename "$p")"; done
     echo
-    if [ "$TARGET" = ios ]; then echo "target ios-arm64 $IOS_MIN"; else echo "target host $(uname -sm)"; fi
+    if [ "$TARGET" = ios ]; then echo "target ios-arm64 $IOS_MIN"
+    elif [ -n "$CROSS" ]; then echo "target host $CROSS"
+    else echo "target host $(uname -sm)"; fi
     echo "jit $([ "$JIT" = 1 ] && echo compiled-in || echo none)"
     echo "contract sha256 $(sha256 "$HEADER")"
 } > "$STAGE/melonds.version"

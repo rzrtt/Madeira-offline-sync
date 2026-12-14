@@ -60,10 +60,6 @@
 #include "Savestate.h"
 #include "version.h"
 
-#ifdef MADEIRA_MELONDS_JIT
-#include "madeira_melonds_jit.h"
-#endif
-
 /* "1.1 (b86390e)": set by build.sh from the pinned release and commit. */
 #ifndef MADEIRA_MELONDS_SOURCE
 #define MADEIRA_MELONDS_SOURCE MELONDS_VERSION
@@ -342,6 +338,46 @@ std::string file_stem(const std::string& path)
  * names is never defined here: every core defines its own, and a definition
  * in the global namespace could clash with another core's at link time. */
 
+#ifdef MADEIRA_MELONDS_JIT
+/* ---- JIT code memory (patches/0003-jit-app-code-memory.patch) ----
+ * Two views of the same pages from the host's JIT pool: melonDS writes code
+ * through rw, runs it at rx and calls the host's jit_invalidate on what it
+ * wrote. It uses at most 32 MB and needs at least JITCodeMemory::MinSize. */
+struct JitRegion
+{
+    void* rx = nullptr;
+    void* rw = nullptr;
+    size_t size = 0;
+};
+
+bool jit_reserve(JitRegion& region, const madeira_emu_host& host)
+{
+    if (!host.jit_alloc || !host.jit_free || !host.jit_invalidate) return false;
+    for (size_t size : {size_t(32) << 20, size_t(16) << 20, JITCodeMemory::MinSize})
+    {
+        void* rw = nullptr;
+        void* rx = host.jit_alloc(host.user, size, &rw);
+        if (!rx) continue;
+        if (!rw)
+        {
+            host.jit_free(host.user, rx, size);
+            continue;
+        }
+        region.rx = rx;
+        region.rw = rw;
+        region.size = size;
+        return true;
+    }
+    return false;
+}
+
+void jit_release(JitRegion& region, const madeira_emu_host& host)
+{
+    if (region.rx) host.jit_free(host.user, region.rx, region.size);
+    region = JitRegion {};
+}
+#endif
+
 struct Instance
 {
     madeira_emu_host host {};
@@ -378,7 +414,7 @@ struct Instance
     std::vector<int16_t> audio;
 
 #ifdef MADEIRA_MELONDS_JIT
-    madeira_melonds_jit_region jit_region {};
+    JitRegion jit_region;                    /* from the host's JIT pool, if jit = 1 */
 #endif
 
     ~Instance();
@@ -429,9 +465,9 @@ constexpr int kLogLinesPerSecond = 60;
 
 Instance::~Instance()
 {
-    nds.reset();
+    nds.reset();                             /* before its code memory goes back */
 #ifdef MADEIRA_MELONDS_JIT
-    madeira_melonds_jit_release(&jit_region);
+    jit_release(jit_region, host);
 #endif
     clear_current(this);
 }
@@ -1122,11 +1158,16 @@ madeira_emu* core_create(const madeira_emu_host* host, const madeira_emu_start* 
         if (emu->cfg.jit)
         {
             /* Code memory comes from the host's JIT pool; without it, the interpreter runs. */
-            if (madeira_melonds_jit_reserve(&emu->jit_region, host))
+            if (jit_reserve(emu->jit_region, emu->host))
             {
                 JITArgs jit;
                 jit.MaxBlockSize = unsigned(emu->cfg.jit_block_size);
                 jit.FastMemory = false;
+                jit.CodeMemory.RW = static_cast<u8*>(emu->jit_region.rw);
+                jit.CodeMemory.RX = static_cast<u8*>(emu->jit_region.rx);
+                jit.CodeMemory.Size = emu->jit_region.size;
+                jit.CodeMemory.Invalidate = emu->host.jit_invalidate;
+                jit.CodeMemory.User = emu->host.user;
                 args.JIT = jit;
                 emu->log(HostInfo, "melonDS: JIT on (%zu KB of code memory)", emu->jit_region.size >> 10);
             }

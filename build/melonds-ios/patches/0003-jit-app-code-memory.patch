@@ -1,0 +1,390 @@
+--- a/src/Args.h	2025-11-18 09:16:19.000000000 +0000
++++ b/src/Args.h	2026-12-14 18:46:12.850869383 +0000
+@@ -54,6 +54,28 @@
+     return broken;
+ }();
+ 
++#ifdef MADEIRA_HOST_JIT
++/// Madeira: executable memory that the embedding app hands to the JIT.
++/// RW and RX are two views of the same Size bytes: the JIT writes code
++/// through RW, runs it at RX, and calls Invalidate(User, rx, size) on the RX
++/// range of every piece of code it wrote before that code runs. All of them
++/// are required; the JIT uses at most 32 MB (CodeMemorySliceSize) and the
++/// memory must stay mapped until the NDS is destroyed. In this mode melonDS
++/// never maps executable memory itself, never toggles write protection and
++/// installs no fault handler (there is no fast memory).
++struct JITCodeMemory
++{
++    /// Smallest region the JIT accepts: it keeps 4 MB for far code.
++    static constexpr size_t MinSize = 8 * 1024 * 1024;
++
++    u8* RW = nullptr;
++    u8* RX = nullptr;
++    size_t Size = 0;
++    void (*Invalidate)(void* user, void* rx, size_t size) = nullptr;
++    void* User = nullptr;
++};
++#endif
++
+ /// Arguments that configure the JIT.
+ /// Ignored in builds that don't have the JIT included.
+ struct JITArgs
+@@ -67,6 +89,13 @@
+     /// Enabled by default, but frontends should disable this when debugging
+     /// so the constants segfaults don't hinder debugging.
+     bool FastMemory = true;
++
++#ifdef MADEIRA_HOST_JIT
++    /// Madeira: the code memory the JIT runs in; required. It is only read
++    /// when the NDS is constructed, so NDS::SetJITArgs must not switch the
++    /// JIT on for an NDS that was constructed without it.
++    JITCodeMemory CodeMemory {};
++#endif
+ };
+ 
+ using ARM9BIOSImage = std::array<u8, ARM9BIOSSize>;
+--- a/src/ARMJIT.cpp	2025-11-18 09:16:19.000000000 +0000
++++ b/src/ARMJIT.cpp	2026-12-14 18:45:56.645258553 +0000
+@@ -471,7 +471,11 @@
+ ARMJIT::ARMJIT(melonDS::NDS& nds, std::optional<JITArgs> jit) noexcept : 
+         NDS(nds),
+         Memory(nds),
++#ifdef MADEIRA_HOST_JIT
++        JITCompiler(nds, jit.has_value() ? &jit->CodeMemory : nullptr),
++#else
+         JITCompiler(nds),
++#endif
+         MaxBlockSize(jit.has_value() ? std::clamp(jit->MaxBlockSize, 1u, 32u) : 32),
+         LiteralOptimizations(jit.has_value() ? jit->LiteralOptimizations : false),
+         BranchOptimizations(jit.has_value() ? jit->BranchOptimizations : false),
+@@ -1158,7 +1162,10 @@
+ 
+ void ARMJIT::JitEnableWrite() noexcept
+ {
+-    #if defined(__APPLE__) && defined(__aarch64__)
++    #if defined(MADEIRA_HOST_JIT)
++        // Madeira: code is written through the read-write view of the app's
++        // code memory, so there is no write protection to switch.
++    #elif defined(__APPLE__) && defined(__aarch64__)
+         if (__builtin_available(macOS 11.0, *))
+             pthread_jit_write_protect_np(false);
+     #elif defined(__NetBSD__)
+@@ -1168,7 +1175,9 @@
+ 
+ void ARMJIT::JitEnableExecute() noexcept
+ {
+-    #if defined(__APPLE__) && defined(__aarch64__)
++    #if defined(MADEIRA_HOST_JIT)
++        // Madeira: see JitEnableWrite.
++    #elif defined(__APPLE__) && defined(__aarch64__)
+         if (__builtin_available(macOS 11.0, *))
+             pthread_jit_write_protect_np(true);
+     #elif defined(__NetBSD__)
+--- a/src/ARMJIT_A64/ARMJIT_Compiler.cpp	2025-11-18 09:16:19.000000000 +0000
++++ b/src/ARMJIT_A64/ARMJIT_Compiler.cpp	2026-12-14 18:46:06.560585886 +0000
+@@ -25,6 +25,12 @@
+ #include "../ARMJIT_Global.h"
+ 
+ #include <stdlib.h>
++#ifdef MADEIRA_HOST_JIT
++#include <errno.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <algorithm>
++#endif
+ 
+ using namespace Arm64Gen;
+ 
+@@ -206,7 +212,11 @@
+     }
+ }
+ 
++#ifdef MADEIRA_HOST_JIT
++Compiler::Compiler(melonDS::NDS& nds, const JITCodeMemory* codeMemory) : Arm64Gen::ARM64XEmitter(), NDS(nds)
++#else
+ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
++#endif
+ {
+ #ifdef __SWITCH__
+     JitRWBase = aligned_alloc(0x1000, JitMemSize);
+@@ -244,6 +254,38 @@
+ 
+     SetCodeBase((u8*)JitRWStart, (u8*)JitRXStart);
+     JitMemMainSize = JitMemSize;
++#elif defined(MADEIRA_HOST_JIT)
++    // Madeira: never map executable memory here. With the JIT on, the app
++    // hands over its code memory: code is written through RW and runs at RX.
++    // With the JIT off, the trampolines below are still generated, into a
++    // read-write placeholder that never runs; the pages they do not touch
++    // stay unbacked.
++    if (codeMemory)
++    {
++        if (!codeMemory->RW || !codeMemory->RX || !codeMemory->Invalidate
++            || codeMemory->Size < JITCodeMemory::MinSize)
++        {
++            Log(LogLevel::Error, "JIT code memory missing or too small (%zu bytes)\n", codeMemory->Size);
++            abort();
++        }
++        UsesHostCodeMemory = true;
++        CodeMemBase = codeMemory->RX;
++        CodeMemSize = std::min(codeMemory->Size, ARMJIT_Global::CodeMemorySliceSize);
++        SetInvalidateCallback(codeMemory->Invalidate, codeMemory->User);
++        SetCodeBase(codeMemory->RW, codeMemory->RX);
++    }
++    else
++    {
++        CodeMemSize = JITCodeMemory::MinSize;
++        CodeMemBase = mmap(nullptr, CodeMemSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        if (CodeMemBase == MAP_FAILED)
++        {
++            Log(LogLevel::Error, "Failed to allocate the JIT placeholder! (%s)\n", strerror(errno));
++            abort();
++        }
++        SetCodeBase(static_cast<u8*>(CodeMemBase), static_cast<u8*>(CodeMemBase));
++    }
++    JitMemMainSize = static_cast<u32>(CodeMemSize);
+ #else
+     ARMJIT_Global::Init();
+ 
+@@ -463,8 +505,14 @@
+     }
+ #endif
+ 
++#ifdef MADEIRA_HOST_JIT
++    // Madeira: the app's code memory is the app's to free.
++    if (!UsesHostCodeMemory)
++        munmap(CodeMemBase, CodeMemSize);
++#else
+     ARMJIT_Global::FreeCodeMem(CodeMemBase);
+     ARMJIT_Global::DeInit();
++#endif
+ }
+ 
+ void Compiler::LoadCycles()
+@@ -835,10 +883,22 @@
+     SetCodePtr(0);
+     OtherCodeRegion = JitMemMainSize;
+ 
++#ifdef MADEIRA_HOST_JIT
++    // Madeira: the placeholder never runs; filling it would only make all
++    // of its pages resident.
++    if (!UsesHostCodeMemory)
++        return;
++#endif
++
+     const u32 brk_0 = 0xD4200000;
+ 
+     for (int i = 0; i < (JitMemMainSize + JitMemSecondarySize) / 4; i++)
+         *(((u32*)GetRWPtr()) + i) = brk_0;
++
++#ifdef MADEIRA_HOST_JIT
++    // Madeira: so that a stale jump traps here instead of running old code.
++    FlushIcacheSection((u8*)GetRXPtr(), (u8*)GetRXPtr() + JitMemMainSize + JitMemSecondarySize);
++#endif
+ }
+ 
+ void Compiler::Comp_AddCycles_C(bool forceNonConstant)
+--- a/src/ARMJIT_A64/ARMJIT_Compiler.h	2025-11-18 09:16:19.000000000 +0000
++++ b/src/ARMJIT_A64/ARMJIT_Compiler.h	2026-12-14 18:45:56.641274939 +0000
+@@ -33,6 +33,9 @@
+ namespace melonDS
+ {
+ class ARMJIT;
++#ifdef MADEIRA_HOST_JIT
++struct JITCodeMemory;
++#endif
+ const Arm64Gen::ARM64Reg RMemBase = Arm64Gen::X26;
+ const Arm64Gen::ARM64Reg RCPSR = Arm64Gen::W27;
+ const Arm64Gen::ARM64Reg RCycles = Arm64Gen::W28;
+@@ -98,7 +101,12 @@
+ public:
+     typedef void (Compiler::*CompileFunc)();
+ 
++#ifdef MADEIRA_HOST_JIT
++    // Madeira: codeMemory is null when the JIT is off.
++    Compiler(melonDS::NDS& nds, const JITCodeMemory* codeMemory);
++#else
+     explicit Compiler(melonDS::NDS& nds);
++#endif
+     ~Compiler() override;
+ 
+     void PushRegs(bool saveHiRegs, bool saveRegsToBeChanged, bool allowUnload = true);
+@@ -276,6 +284,12 @@
+     void* JitRXStart;
+ #endif
+     void* CodeMemBase;
++#ifdef MADEIRA_HOST_JIT
++    // Madeira: whether CodeMemBase is the app's code memory, or only a
++    // read-write placeholder for the trampolines because the JIT is off.
++    bool UsesHostCodeMemory = false;
++    size_t CodeMemSize = 0;
++#endif
+ 
+     void* ReadBanked, *WriteBanked;
+ 
+--- a/src/ARMJIT_Global.cpp	2025-11-18 09:16:19.000000000 +0000
++++ b/src/ARMJIT_Global.cpp	2026-12-14 18:43:37.810053567 +0000
+@@ -19,6 +19,19 @@
+ namespace ARMJIT_Global
+ {
+ 
++#ifdef MADEIRA_HOST_JIT
++// Madeira: the JIT's code memory comes from the embedding app
++// (JITArgs::CodeMemory) and there is no fast memory, so there is nothing to
++// set up here: no executable mappings, no static code buffer and no fault
++// handler (which would be installed for the whole process).
++void Init()
++{
++}
++
++void DeInit()
++{
++}
++#else
+ std::mutex globalMutex;
+ 
+ #if defined(__APPLE__) && defined(__aarch64__)
+@@ -122,6 +135,7 @@
+         ARMJIT_Memory::UnregisterFaultHandler();
+     }
+ }
++#endif
+ 
+ }
+ 
+--- a/src/ARMJIT_Memory.cpp	2025-11-18 09:16:19.000000000 +0000
++++ b/src/ARMJIT_Memory.cpp	2026-12-14 22:36:47.207393374 +0000
+@@ -404,7 +404,11 @@
+     CHECK_ALIGNED(size);
+ 
+     u8* dst = (u8*)(num == 0 ? FastMem9Start : FastMem7Start) + addr;
+-#if defined(_WIN32)
++#if defined(MADEIRA_HOST_JIT)
++    // Madeira: only fast memory maps pages to protect.
++    (void)dst;
++    (void)protection;
++#elif defined(_WIN32)
+     DWORD winProtection, oldProtection;
+     if (protection == 0)
+         winProtection = PAGE_NOACCESS;
+@@ -743,7 +747,9 @@
+ 
+ bool ARMJIT_Memory::IsFastMemSupported()
+ {
+-#if defined(__APPLE__) || defined(__OpenBSD__)
++#if defined(__APPLE__) || defined(__OpenBSD__) || defined(MADEIRA_HOST_JIT)
++    // Madeira: never with the app's code memory; fast memory relies on a
++    // fault handler that rewrites code in place.
+     return false;
+ #else
+     static bool initialised = false;
+@@ -769,7 +775,9 @@
+ 
+ void ARMJIT_Memory::RegisterFaultHandler()
+ {
+-#ifdef _WIN32
++#if defined(MADEIRA_HOST_JIT)
++    // Madeira: never installed (ARMJIT_Global::Init); there is no fast memory.
++#elif defined(_WIN32)
+     ExceptionHandlerHandle = AddVectoredExceptionHandler(1, ExceptionHandler);
+ 
+     KernelBaseDll = LoadLibrary("KernelBase.dll");
+@@ -798,7 +806,8 @@
+ 
+ void ARMJIT_Memory::UnregisterFaultHandler()
+ {
+-#ifdef _WIN32
++#if defined(MADEIRA_HOST_JIT)
++#elif defined(_WIN32)
+     if (ExceptionHandlerHandle)
+     {
+         RemoveVectoredExceptionHandler(ExceptionHandlerHandle);
+@@ -867,6 +876,18 @@
+     virtmemUnlock();
+ 
+     u8* basePtr = MemoryBaseCodeMem;
++#elif defined(MADEIRA_HOST_JIT)
++    // Madeira: without fast memory nothing maps the emulated memory a second
++    // time, so plain private pages are enough. The POSIX path below would
++    // also need shm_open, which a sandboxed app may only use under its App
++    // Group's name, and 8 GB of address space.
++    void* memory = mmap(nullptr, MemoryTotalSize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
++    if (memory == MAP_FAILED)
++    {
++        Log(LogLevel::Error, "Failed to allocate the emulated memory! (%s)\n", strerror(errno));
++        abort();
++    }
++    MemoryBase = static_cast<u8*>(memory);
+ #elif defined(_WIN32)
+     if (virtualAlloc2Ptr)
+     {
+@@ -923,8 +944,13 @@
+ 
+     mmap(MemoryBase, MemoryTotalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, MemoryFile, 0);
+ #endif
++#ifdef MADEIRA_HOST_JIT
++    FastMem9Start = nullptr;
++    FastMem7Start = nullptr;
++#else
+     FastMem9Start = MemoryBase+MemoryTotalSize;
+     FastMem7Start = static_cast<u8*>(FastMem9Start)+AddrSpaceSize;
++#endif
+ }
+ 
+ ARMJIT_Memory::~ARMJIT_Memory() noexcept
+@@ -944,6 +970,12 @@
+     svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)MemoryBaseCodeMem, (u64)MemoryBase, MemoryTotalSize);
+     free(MemoryBase);
+     MemoryBase = nullptr;
++#elif defined(MADEIRA_HOST_JIT)
++    if (MemoryBase)
++    {
++        munmap(MemoryBase, MemoryTotalSize);
++        MemoryBase = nullptr;
++    }
+ #elif defined(_WIN32)
+     if (virtualAlloc2Ptr)
+     {
+--- a/src/dolphin/Arm64Emitter.cpp	2025-11-18 09:16:19.000000000 +0000
++++ b/src/dolphin/Arm64Emitter.cpp	2026-12-14 18:44:58.825998076 +0000
+@@ -393,7 +393,10 @@
+   if (start == end)
+     return;
+ 
+-#if defined(__APPLE__)
++#if defined(MADEIRA_HOST_JIT)
++  if (m_invalidate)
++    m_invalidate(m_invalidateUser, start, end - start);
++#elif defined(__APPLE__)
+   // Header file says this is equivalent to: sys_icache_invalidate(start, end - start);
+   sys_cache_control(kCacheFunctionPrepareForExecution, start, end - start);
+ #elif defined(_WIN32)
+--- a/src/dolphin/Arm64Emitter.h	2025-11-18 09:16:19.000000000 +0000
++++ b/src/dolphin/Arm64Emitter.h	2026-12-14 18:44:58.825420063 +0000
+@@ -500,6 +500,10 @@
+   ptrdiff_t m_lastCacheFlushEnd;
+   u8* m_rwbase;
+   u8* m_rxbase;
++#ifdef MADEIRA_HOST_JIT
++  void (*m_invalidate)(void* user, void* rx, size_t size) = nullptr;
++  void* m_invalidateUser = nullptr;
++#endif
+ 
+   void AddImmediate(ARM64Reg Rd, ARM64Reg Rn, u64 imm, bool shift, bool negative, bool flags);
+   void EncodeCompareBranchInst(u32 op, ARM64Reg Rt, const void* ptr);
+@@ -564,6 +568,15 @@
+   u8* GetRXBase();
+   void FlushIcache();
+   void FlushIcacheSection(u8* start, u8* end);
++#ifdef MADEIRA_HOST_JIT
++  // Madeira: the embedding app makes written code visible at its RX
++  // address. Without a callback (the JIT is off) none of the code runs.
++  void SetInvalidateCallback(void (*invalidate)(void* user, void* rx, size_t size), void* user)
++  {
++    m_invalidate = invalidate;
++    m_invalidateUser = user;
++  }
++#endif
+ 
+   // FixupBranch branching
+   void SetJumpTarget(FixupBranch const& branch);

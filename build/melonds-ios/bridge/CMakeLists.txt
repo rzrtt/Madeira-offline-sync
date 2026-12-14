@@ -4,7 +4,8 @@
 #   MELONDS_SOURCE_DIR       the pinned melonDS tree, patches applied
 #   MADEIRA_EMU_INCLUDE      the folder of madeira_emu.h (app/Madeira/Emulators)
 #   MADEIRA_MELONDS_SOURCE   version text for madeira_emu_core.version
-#   MADEIRA_MELONDS_JIT      ON to build melonDS's ARM64 JIT (patches/README.md)
+#   MADEIRA_MELONDS_JIT      ON to build melonDS's ARM64 JIT, ARM64 only
+#                            (patches/README.md, 0003)
 # build.sh links the three archives (bridge, core, teakra) into libmelonds.a.
 cmake_minimum_required(VERSION 3.16)
 
@@ -45,8 +46,11 @@ target_compile_definitions(madeira_melonds PRIVATE ${MELONDS_DEFINITIONS}
     "MADEIRA_MELONDS_SOURCE=\"${MADEIRA_MELONDS_SOURCE}\"")
 if (MADEIRA_MELONDS_JIT)
     get_target_property(CORE_DEFINITIONS core INTERFACE_COMPILE_DEFINITIONS)
-    if (NOT "JIT_ENABLED" IN_LIST CORE_DEFINITIONS)
-        message(FATAL_ERROR "melonDS has no JIT for this architecture")
+    if (NOT "JIT_ENABLED" IN_LIST CORE_DEFINITIONS OR NOT "ARCHITECTURE_ARM64=1" IN_LIST MELONDS_DEFINITIONS)
+        message(FATAL_ERROR "the JIT is wired to the host's JIT pool for ARM64 only")
     endif()
+    # patches/0003-jit-app-code-memory.patch: code memory from the host only.
+    # PUBLIC, so the bridge sees JITArgs with the same layout as the core.
+    target_compile_definitions(core PUBLIC MADEIRA_HOST_JIT)
     target_compile_definitions(madeira_melonds PRIVATE MADEIRA_MELONDS_JIT)
 endif()
