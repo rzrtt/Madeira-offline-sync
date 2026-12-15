@@ -136,11 +136,10 @@ mkdir -p "$M"
 FRAMEWORKS="-framework Foundation -framework CoreFoundation"
 # -r with -exported_symbol: every other global becomes local, so nothing in the
 # core can clash with the app, Wine's libraries or another emulator core.
-# -d first makes tentative (common) definitions real ones: C built with
-# -fcommon leaves them (sig_app, sigx_app, framelog_t), and ld -r keeps a
-# common symbol global whatever the export list says.
+# A C tentative definition stays global here whatever the list says (ld -r
+# keeps common symbols); patches/0011 makes the core's ones static.
 xcrun -sdk iphoneos clang++ -arch arm64 -isysroot "$SDK" \
-    -miphoneos-version-min="$DEPLOYMENT_TARGET" -nostdlib -r -Wl,-d \
+    -miphoneos-version-min="$DEPLOYMENT_TARGET" -nostdlib -r \
     -Wl,-exported_symbol,_madeira_emu_azahar \
     -o "$M/madeira_azahar.o" "${INPUTS[@]}"
 xcrun libtool -static -o "$M/libmadeira_azahar.a" "$M/madeira_azahar.o"

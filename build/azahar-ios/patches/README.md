@@ -56,6 +56,12 @@ defines for every source file.
   (the host's pool is full), that shader program runs in the interpreter instead of the
   `std::bad_alloc` ending the app. The cache remembers it, so the JIT does not try to compile it
   again.
+- `0011-local-tentative-definitions.patch`: three C globals without an initializer stayed global
+  in the prelinked core, because `ld -r` keeps such tentative (common) definitions global whatever
+  the export list says (and the new linker has no `-d` to turn them into real ones):
+  LibreSSL's `sig_app` and `sigx_app`, which only `obj_xref.c` uses, become `static`, and zstd's
+  seekable format loses the unused variable `framelog_t` that its `struct ZSTD_frameLog_s`
+  definition also declared.
 
 To change a patch: unpack the tarball twice (`AZAHAR_PREPARE_ONLY=1 build.sh` leaves a patched
 tree in `toolchains/azahar/src-2127.1.1`), edit a copy and regenerate the file with `diff -u`
