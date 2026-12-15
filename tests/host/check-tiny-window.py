@@ -123,7 +123,7 @@ win = (root / "app/Madeira/Winios/Winios.m").read_text()
 assert "return (void *)atomic_load_explicit(&g_swap_hwnds[index], memory_order_relaxed);" in win, "the slots are real"
 assert "return atomic_load_explicit(&g_swap_gen[index], memory_order_relaxed);" in win, "a generation per slot"
 assert win.count("winios_swap_slot_changed(i);") == 3, "taken, forgotten and reset slots start again"
-assert "winios_swap_note_drawable(self.madeiraHwnd, (int)drawable.width, (int)drawable.height);" in win, \
+assert "winios_swap_note_drawable(self.madeiraHwnd, (int)tinySize.width, (int)tinySize.height);" in win, \
     "every drawable of a window's Metal layer is noted"
 note = win[win.index("static void winios_swap_note_drawable("):]
 note = note[:note.index("\n}\n")]

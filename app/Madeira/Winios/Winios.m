@@ -1699,8 +1699,8 @@ uint64_t madeira_shown_frame_count(void) {
     return __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED) != 0;
 }
 - (nullable id<CAMetalDrawable>)nextDrawable {
-    CGSize drawable = self.drawableSize;   /* [tiny-win] (MADEIRA_TINY_WINDOW_FIX) */
-    winios_swap_note_drawable(self.madeiraHwnd, (int)drawable.width, (int)drawable.height);
+    CGSize tinySize = self.drawableSize;   /* [tiny-win] (MADEIRA_TINY_WINDOW_FIX) */
+    winios_swap_note_drawable(self.madeiraHwnd, (int)tinySize.width, (int)tinySize.height);
     if (!__atomic_exchange_n(&_firstDrawableSaid, 1, __ATOMIC_RELAXED)) {
         @autoreleasepool {   /* once per layer: what Apple's Metal HUD is drawn into (MADEIRA_METAL_HUD_MAIN, below) */
             CGSize d = self.drawableSize, b = self.bounds.size;
