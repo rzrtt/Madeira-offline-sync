@@ -16,7 +16,9 @@ defines for every source file.
   microphone permission through AVFoundation. Only the Qt and SDL frontends call it, and Madeira
   declares no camera or microphone use, so it is left out on iOS. `apple_utils.mm` imports
   Cocoa only on macOS. On iOS, `GetRefreshRate` returns 60, because UIScreen may only be used
-  on the main thread.
+  on the main thread. The helpers are `PRIVATE` sources of `citra_common` rather than `PUBLIC`:
+  as `PUBLIC` sources, every target linking `citra_common` compiled its own copy, and the bridge
+  objects and the link-check dylib then defined them twice.
 - `0003-vulkan-driver-library-from-frontend-on-apple.patch`: on Apple platforms
   `Vulkan::OpenLibrary` first takes the library from the frontend
   (`GraphicsContext::GetDriverLibrary`), as on Android. An iOS app cannot load `libvulkan.dylib`

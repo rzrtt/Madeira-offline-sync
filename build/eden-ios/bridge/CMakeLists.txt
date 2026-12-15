@@ -13,7 +13,12 @@ if (NOT EXISTS "${MADEIRA_EMU_INCLUDE_DIR}/madeira_emu.h")
     message(FATAL_ERROR "MADEIRA_EMU_INCLUDE_DIR must name the directory with madeira_emu.h")
 endif()
 
-add_library(madeira_eden_bridge OBJECT eden_bridge.cpp)
+# Besides the bridge, what each Eden frontend brings itself: the Vulkan Memory
+# Allocator's implementation (eden_frontend.cpp) and the play-time store core
+# uses (PlayTime::PlayTimeManager). The latter is the one file the bridge needs
+# from src/frontend_common, whose other files are the Qt and Android settings.
+add_library(madeira_eden_bridge OBJECT eden_bridge.cpp eden_frontend.cpp
+    ${CMAKE_SOURCE_DIR}/src/frontend_common/play_time_manager.cpp)
 target_include_directories(madeira_eden_bridge PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${MADEIRA_EMU_INCLUDE_DIR})

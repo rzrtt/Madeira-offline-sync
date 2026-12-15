@@ -1,9 +1,12 @@
 --- a/src/common/CMakeLists.txt
 +++ b/src/common/CMakeLists.txt
-@@ -123,12 +123,18 @@
+@@ -123,12 +123,20 @@
  
  if (APPLE AND NOT ENABLE_LIBRETRO)
-   target_sources(citra_common PUBLIC
+-  target_sources(citra_common PUBLIC
++  # Madeira: PRIVATE, so the helpers are compiled once, into citra_common, and not again into
++  # each target that links it (the bridge and its link check would hold two copies each).
++  target_sources(citra_common PRIVATE
 -    apple_authorization.h
 -    apple_authorization.cpp
      apple_utils.cpp

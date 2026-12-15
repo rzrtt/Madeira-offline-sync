@@ -196,7 +196,7 @@ if ! xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min="$IOS_MIN" \
     -I"$R/app/Madeira/Emulators" "$HERE/bridge/linkcheck.c" \
     -Wl,-force_load,"$OUT" -lc++ \
     -framework Foundation -framework Security -framework Metal -framework QuartzCore \
-    -framework IOSurface -framework CoreVideo -framework CoreMedia \
+    -framework IOSurface -framework CoreVideo -framework CoreMedia -framework CFNetwork \
     -Wl,-dead_strip_dylibs -o "$B/linkcheck"; then
     echo "libmadeira_eden.a does not link on its own: the symbols above are missing" >&2
     echo "(c++experimental symbols: Eden builds with -fexperimental-library)" >&2
