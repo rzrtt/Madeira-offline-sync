@@ -8,7 +8,7 @@
 // game's touch controller does. EmulatorHost.c reads player 1 and maps it by
 // position to the console's own buttons (madeira_console_map_pad), so a layout
 // keeps the XInput names ("A", "LB", "Menu") and only the labels change:
-// ControlAction.padFaceLabel asks faceLabel while a console session runs. The
+// ControlAction.shownFaceLabel asks faceLabel while a console session runs. The
 // face buttons read B (bottom), A (right), Y (left), X (top), as on the console.
 //
 // A console's screens are arranged differently in each orientation (a DS's two
@@ -314,5 +314,15 @@ enum ConsoleControls {
             return CGRect(x: CGFloat(c.nx) * size.width - z.width / 2, y: CGFloat(c.ny) * size.height - z.height / 2,
                           width: z.width, height: z.height)
         }
+    }
+}
+
+extension ControlAction {
+    /// The text the touch controls draw: padFaceLabel, or the running console's own
+    /// button name (faceLabel). Kept out of ControlAction itself, whose layout core
+    /// stays free of the emulator layer (tests/host/check-control-presets.py).
+    var shownFaceLabel: String {
+        if let name = padName, let console = ConsoleControls.faceLabel(name) { return console }
+        return padFaceLabel
     }
 }

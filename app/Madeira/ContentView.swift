@@ -4093,8 +4093,6 @@ enum ControlAction: Codable, Equatable, Hashable {
     /// The text drawn on the control. Menu/View are the XInput names the
     /// layout stores; the buttons themselves read START/SELECT.
     var padFaceLabel: String {
-        // A console session names the buttons as that console does (ConsoleControls).
-        if let name = padName, let console = ConsoleControls.faceLabel(name) { return console }
         switch padName {
         case "Menu": return "START"
         case "View": return "SELECT"
@@ -4687,27 +4685,27 @@ struct TouchControlButton: View {
                         .font(.system(size: size.height * 0.40, weight: .semibold))
                         .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.88))
                 } else {
-                    Text(a.padFaceLabel)
-                        .font(.system(size: size.height * (a.padFaceLabel.count > 2 ? 0.24 : 0.40), weight: .semibold))
+                    Text(a.shownFaceLabel)
+                        .font(.system(size: size.height * (a.shownFaceLabel.count > 2 ? 0.24 : 0.40), weight: .semibold))
                         .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.92))
                 }
             }
             .frame(width: size.width, height: size.height)
             .glassFace(GlassShape(circle: true, tint: a.padTint, solid: solid))
         case .small:
-            Text(a.padFaceLabel)
+            Text(a.shownFaceLabel)
                 .font(.system(size: size.height * 0.36, weight: .semibold))
                 .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.85))
                 .frame(width: size.width, height: size.height)
                 .glassFace(GlassShape(circle: true, solid: solid))
         case .wide:
-            Text(a.padFaceLabel)
+            Text(a.shownFaceLabel)
                 .font(.system(size: size.height * 0.42, weight: .semibold))
                 .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.88))
                 .frame(width: size.width, height: size.height)
                 .glassFace(GlassShape(cornerRadius: size.height * 0.30, solid: solid))
         case .capsule:
-            Text(a.padFaceLabel)
+            Text(a.shownFaceLabel)
                 .font(.system(size: size.height * 0.40, weight: .semibold))
                 .kerning(0.6)
                 .minimumScaleFactor(0.5)
