@@ -456,6 +456,26 @@ static _Atomic(uintptr_t) g_size_game_hwnd;
 static _Atomic unsigned g_swap_said[WINIOS_SWAP_HWNDS][WINIOS_SWAP_KINDS];
 enum { WINIOS_SWAP_SHOW = 4, WINIOS_SWAP_LAYER = 5 };
 
+/* The tiny-swapchain-window table driver_ios.c's [tiny-win] poll reads
+ * (env.MADEIRA_TINY_WINDOW_FIX, through winios_swapchain_hwnd_at and the two
+ * below it, at the end of this file). Per slot: a generation, bumped whenever
+ * the slot changes hands (HWND values are reused), and the largest drawable
+ * the window's Metal layer has handed out since (MadeiraWindowMetalLayer, so
+ * desktop sessions only: a game session's fullscreen layer belongs to no
+ * window, nothing is recorded there and the poll leaves its windows alone).
+ * The largest, not the current one: Euro Truck Simulator 2 in a Dock session
+ * (owner, 2026-12-15) draws 1440x900 into its 132x38 window at first and then
+ * sizes its swapchain to that window, so the current drawable would soon say
+ * the program wants a 132x38 picture. */
+static _Atomic unsigned g_swap_gen[WINIOS_SWAP_HWNDS];
+static _Atomic int g_swap_draw_w[WINIOS_SWAP_HWNDS], g_swap_draw_h[WINIOS_SWAP_HWNDS];
+
+static void winios_swap_slot_changed(int i) {
+    atomic_store(&g_swap_draw_w[i], 0);
+    atomic_store(&g_swap_draw_h[i], 0);
+    atomic_fetch_add(&g_swap_gen[i], 1);
+}
+
 /* The window's slot + 1, or 0 when no swapchain presents into it. */
 int winios_swapchain_hwnd(void *hwnd) {
     uintptr_t h = (uintptr_t)hwnd;
@@ -483,6 +503,7 @@ void winios_note_swapchain_hwnd(void *hwnd) {
         uintptr_t empty = 0;
         if (atomic_compare_exchange_strong(&g_swap_hwnds[i], &empty, h)) {
             for (int k = 0; k < WINIOS_SWAP_KINDS; k++) atomic_store(&g_swap_said[i][k], 0);
+            winios_swap_slot_changed(i);
             fprintf(stderr, "[swap-win] hwnd=%p presents through a swapchain: its style, position, show, activation "
                             "and destruction are logged as [swap-win] lines\n", hwnd);
             fflush(stderr);
@@ -496,13 +517,34 @@ static int winios_forget_swapchain_hwnd(void *hwnd) {
     int found = 0;
     for (int i = 0; h && i < WINIOS_SWAP_HWNDS; i++) {
         uintptr_t want = h;
-        if (atomic_compare_exchange_strong(&g_swap_hwnds[i], &want, 0)) found = 1;
+        if (atomic_compare_exchange_strong(&g_swap_hwnds[i], &want, 0)) {
+            winios_swap_slot_changed(i);
+            found = 1;
+        }
     }
     return found;
 }
 
 static void winios_swapchain_hwnds_reset(void) {
-    for (int i = 0; i < WINIOS_SWAP_HWNDS; i++) atomic_store(&g_swap_hwnds[i], 0);
+    for (int i = 0; i < WINIOS_SWAP_HWNDS; i++) {
+        atomic_store(&g_swap_hwnds[i], 0);
+        winios_swap_slot_changed(i);
+    }
+}
+
+/* MadeiraWindowMetalLayer.nextDrawable, on the presenting thread: a swapchain
+ * window's drawable size, kept when it is the largest so far (see above). One
+ * writer per window; a reader may see a new width before its height for one
+ * poll, which the poll's 3 s of persistence absorbs. */
+static void winios_swap_note_drawable(uintptr_t hwnd, int w, int h) {
+    int slot1 = winios_swapchain_hwnd((void *)hwnd);
+    if (!slot1) return;
+    int i = slot1 - 1;
+    if ((long long)w * h > (long long)atomic_load_explicit(&g_swap_draw_w[i], memory_order_relaxed) *
+                           atomic_load_explicit(&g_swap_draw_h[i], memory_order_relaxed)) {
+        atomic_store_explicit(&g_swap_draw_w[i], w, memory_order_relaxed);
+        atomic_store_explicit(&g_swap_draw_h[i], h, memory_order_relaxed);
+    }
 }
 
 static void winios_remove_layer(HWND hwnd);   /* compositor, below */
@@ -1657,6 +1699,8 @@ uint64_t madeira_shown_frame_count(void) {
     return __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED) != 0;
 }
 - (nullable id<CAMetalDrawable>)nextDrawable {
+    CGSize drawable = self.drawableSize;   /* [tiny-win] (MADEIRA_TINY_WINDOW_FIX) */
+    winios_swap_note_drawable(self.madeiraHwnd, (int)drawable.width, (int)drawable.height);
     if (!__atomic_exchange_n(&_firstDrawableSaid, 1, __ATOMIC_RELAXED)) {
         @autoreleasepool {   /* once per layer: what Apple's Metal HUD is drawn into (MADEIRA_METAL_HUD_MAIN, below) */
             CGSize d = self.drawableSize, b = self.bounds.size;
@@ -2744,11 +2788,12 @@ void winios_pDestroyCursorIcon(HCURSOR cursor) {
 
 /* Hooks the engine's win32u / wineserver look up as weak symbols for features
  * this app does not implement: a direct-cursor clip rectangle and warp report,
- * the raw-input cursor reader, the tiny-swapchain-window table and the desktop
- * compositor's window lineage. Mach-O still needs a definition at link time, so
- * each one here answers "nothing": no swapchain slots, no lineage, and the
- * cursor calls do nothing beyond the plain position report the engine already
- * makes. MADEIRA_WINDOW_LINEAGE=0 skips the lineage walk entirely. */
+ * the raw-input cursor reader and the desktop compositor's window lineage.
+ * Mach-O still needs a definition at link time, so each one here answers
+ * "nothing": no lineage, and the cursor calls do nothing beyond the plain
+ * position report the engine already makes. MADEIRA_WINDOW_LINEAGE=0 skips
+ * the lineage walk entirely. The tiny-swapchain-window table below is real
+ * (see g_swap_gen). */
 void winios_direct_cursor_clip(int left, int top, int right, int bottom) {
     (void)left; (void)top; (void)right; (void)bottom;
 }
@@ -2761,21 +2806,26 @@ void winios_direct_cursor_reader(unsigned int flags) {
     (void)flags;
 }
 
+/* driver_ios.c's [tiny-win] poll (env.MADEIRA_TINY_WINDOW_FIX): the window in
+ * a swapchain slot, the largest drawable its layer has handed out (0 when none
+ * yet, or in a game session) and the slot's generation. */
 void *winios_swapchain_hwnd_at(int index) {
-    (void)index;
-    return NULL;
+    if (index < 0 || index >= WINIOS_SWAP_HWNDS) return NULL;
+    return (void *)atomic_load_explicit(&g_swap_hwnds[index], memory_order_relaxed);
 }
 
 int winios_swapchain_drawable(void *hwnd, int *width, int *height) {
-    (void)hwnd;
-    if (width) *width = 0;
-    if (height) *height = 0;
-    return 0;
+    int slot1 = winios_swapchain_hwnd(hwnd);
+    int w = slot1 ? atomic_load_explicit(&g_swap_draw_w[slot1 - 1], memory_order_relaxed) : 0;
+    int h = slot1 ? atomic_load_explicit(&g_swap_draw_h[slot1 - 1], memory_order_relaxed) : 0;
+    if (width) *width = w;
+    if (height) *height = h;
+    return w > 0 && h > 0;
 }
 
 unsigned winios_swapchain_slot_generation(int index) {
-    (void)index;
-    return 0;
+    if (index < 0 || index >= WINIOS_SWAP_HWNDS) return 0;
+    return atomic_load_explicit(&g_swap_gen[index], memory_order_relaxed);
 }
 
 void winios_window_lineage(HWND hwnd, HWND root, int depth) {

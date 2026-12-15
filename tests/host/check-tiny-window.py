@@ -115,6 +115,20 @@ assert "return winios_pCreateWindow ? winios_pCreateWindow( hwnd ) : TRUE;" in c
 assert "NtUserSetWindowPos" not in create                                                    # the create wrapper only logs
 assert "if (winios_pCreateWindow)        winios_user_driver.pCreateWindow        = winios_drv_create_window;" in drv
 
+# --- the app's table (Winios.m) ---------------------------------------------------------------------------
+# The poll reads the app's swapchain windows; the app answered "no slots" until Euro Truck Simulator 2 stayed a
+# 132x38 strip in a Dock session (owner's iPad, 2026-12-15), so the switch did nothing. Now: the slot's window,
+# a generation bumped whenever the slot changes hands, and the largest drawable its layer has handed out.
+win = (root / "app/Madeira/Winios/Winios.m").read_text()
+assert "return (void *)atomic_load_explicit(&g_swap_hwnds[index], memory_order_relaxed);" in win, "the slots are real"
+assert "return atomic_load_explicit(&g_swap_gen[index], memory_order_relaxed);" in win, "a generation per slot"
+assert win.count("winios_swap_slot_changed(i);") == 3, "taken, forgotten and reset slots start again"
+assert "winios_swap_note_drawable(self.madeiraHwnd, (int)drawable.width, (int)drawable.height);" in win, \
+    "every drawable of a window's Metal layer is noted"
+note = win[win.index("static void winios_swap_note_drawable("):]
+note = note[:note.index("\n}\n")]
+assert "(long long)w * h >" in note, "the largest drawable is kept, not the latest"
+
 # --- the key ---------------------------------------------------------------------------------------------
 catalog = root / "app/Madeira/ConfigCatalog.generated.swift"
 if catalog.exists():
@@ -124,4 +138,4 @@ if catalog.exists():
 print("PASS: a swapchain window under 160x120 with a 320x200 or larger picture is the failing signature (the edges, "
       "working games and small-with-small untouched); only an exact 1 turns the resize on; it waits 3 s, runs on the "
       "window's own thread, at most twice, never without the drawable size and a 320x200 screen, and the create wrapper "
-      "only logs and chains to the app's hook; the key is in the catalog")
+      "only logs and chains to the app's hook; the app's table answers with real slots and the largest drawable; the key is in the catalog")

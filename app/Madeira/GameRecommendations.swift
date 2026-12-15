@@ -1438,6 +1438,8 @@ extension GameRecommendations {
                    programs: ["pwaat.exe"], steamPrograms: [], list: pwaat),
         SteamTitle(appIDs: [270880], folders: ["american truck simulator"],
                    programs: ["amtrucks.exe"], steamPrograms: [], list: americanTruckSimulator),
+        SteamTitle(appIDs: [227300], folders: ["euro truck simulator 2"],
+                   programs: ["eurotrucks2.exe"], steamPrograms: [], list: euroTruckSimulator2),
         SteamTitle(appIDs: [1817190], folders: ["marvel's spider-man miles morales"],
                    programs: ["milesmorales.exe"], steamPrograms: [], list: marvelsSpiderManMilesMorales),
         SteamTitle(appIDs: [2536520], folders: ["diablo ii resurrected"],
@@ -1897,6 +1899,20 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// Euro Truck Simulator 2 (Steam App ID 227300), SCS's engine as American Truck Simulator.
+    /// Through Madeira Dock (owner's iPad, 2026-12-15) its window stays at Wine's minimum size,
+    /// 132x38, after it turns borderless, and the game draws 1440x900 into it: a strip in the
+    /// middle of the screen. MADEIRA_TINY_WINDOW_FIX sizes such a window to the screen after
+    /// 3 s, as for American Truck Simulator; otherwise the standard list.
+    static let euroTruckSimulator2 = GameRecommendation(
+        id: "euro-truck-simulator-2", title: "Euro Truck Simulator 2", version: 1,
+        config: """
+        # Madeira's recommended settings for Euro Truck Simulator 2.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_TINY_WINDOW_FIX = 1
         """)
 
     /// Marvel's Spider-Man: Miles Morales (Steam App ID 1817190). Ported on 2026-10-26 from thebcd69's (BCD) tested
