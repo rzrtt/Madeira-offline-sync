@@ -71,7 +71,8 @@ id=$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")
 {
   for bundle in "$app" $(find "$app" -name '*.appex' -type d | sort); do
     echo "== ${bundle#"$work/ipa/"} ($(plutil -extract CFBundleIdentifier raw -o - "$bundle/Info.plist"))"
-    codesign -d --entitlements :- "$bundle" 2>/dev/null
+    # package-ipa.sh signs only the app; Xcode leaves the extensions unsigned.
+    codesign -d --entitlements :- "$bundle" 2>/dev/null || echo "(no code signature)"
     echo
   done
 } > dist/entitlements.txt
