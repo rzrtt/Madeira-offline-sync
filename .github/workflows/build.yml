@@ -527,17 +527,22 @@ jobs:
           key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.plan.outputs.i386 }}
           path: app/Madeira/i386-windows
       # Console cores (docs/emulators/README.md): each is linked when its library is here.
+      # Off unless MADEIRA_EMU_CORES is 1: melonDS's key needs no job output, so
+      # its cache from an earlier build would be linked even with the cores off.
       - id: cache-melonds
+        if: vars.MADEIRA_EMU_CORES == '1'
         uses: actions/cache/restore@v4
         with:
           key: plan19-${{ steps.sdk.outputs.key }}-melonds-ios-${{ hashFiles('build/melonds-ios/build.sh', 'build/melonds-ios/bridge/**', 'build/melonds-ios/patches/**', 'app/Madeira/Emulators/madeira_emu.h') }}
           path: build/melonds-ios/out
       - id: cache-azahar
+        if: vars.MADEIRA_EMU_CORES == '1'
         uses: actions/cache/restore@v4
         with:
           key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.azahar.outputs.key }}
           path: build/azahar-ios/out
       - id: cache-eden
+        if: vars.MADEIRA_EMU_CORES == '1'
         uses: actions/cache/restore@v4
         with:
           key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.eden.outputs.key }}

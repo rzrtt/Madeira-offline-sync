@@ -181,8 +181,9 @@ Variables). It is unset for now: the first IPA with all three cores linked
 (build run 49588192540, iPadOS 27.2.1) stopped at launch with SIGABRT while
 dyld ran the app's static initializers (`dyld4::LibSystemHelpers::callInitializer`),
 so one of the cores' C++ static initializers aborts the process before `main`.
-Without the variable the three core jobs are skipped, the app job finds no core
-library, the weak stand-ins stay, and no console appears in the app.
+Without the variable the three core jobs are skipped, the app job restores no
+core cache and finds no core library, the weak stand-ins stay, and no console
+appears in the app.
 
 ## Adding a core
 
