@@ -35,25 +35,26 @@ workflows:
         # The GitHub runner's workspace: restored build trees keep this path.
         MADEIRA_WORKSPACE: /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync
     scripts:
-      - name: Check out at the GitHub runner's path
+      # Codemagic's clone already has the submodules: move it there (same
+      # volume, a rename) and leave a link behind for the later steps and the
+      # artifacts.
+      - name: Move the checkout to the GitHub runner's path
         script: |
           set -euo pipefail
           sudo -n mkdir -p "$(dirname "$MADEIRA_WORKSPACE")"
           sudo -n chown -R "$(id -u):$(id -g)" /Users/runner
-          git init -q "$MADEIRA_WORKSPACE"
-          cd "$MADEIRA_WORKSPACE"
-          git remote add origin "https://github.com/$MADEIRA_PREBUILT_REPO.git"
-          git fetch -q --depth 1 origin "$CM_COMMIT"
-          git checkout -q FETCH_HEAD
-          git submodule update --init --recursive --depth 1 --jobs 4
+          clone=$(cd "$CM_BUILD_DIR" && pwd -P)
+          cd /
+          mv "$clone" "$MADEIRA_WORKSPACE"
+          ln -s "$MADEIRA_WORKSPACE" "$clone"
+          git -C "$MADEIRA_WORKSPACE" submodule update --init --recursive
+          git -C "$MADEIRA_WORKSPACE" log -1 --format='%H %s'
       - name: Build the app from the prebuilt components
         script: |
           set -euo pipefail
           cd "$MADEIRA_WORKSPACE"
           tools/build/build-with-prebuilt.sh
-          mkdir -p "$CM_BUILD_DIR/dist"
-          cp dist/Madeira.ipa dist/entitlements.txt dist/build-info.txt "$CM_BUILD_DIR/dist/"
     artifacts:
-      - dist/Madeira.ipa
-      - dist/entitlements.txt
-      - dist/build-info.txt
+      - /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync/dist/Madeira.ipa
+      - /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync/dist/entitlements.txt
+      - /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync/dist/build-info.txt

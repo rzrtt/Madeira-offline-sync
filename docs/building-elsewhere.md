@@ -32,14 +32,21 @@ last GitHub build. The script stops and says so. Wait until the GitHub build
 
 `codemagic.yaml` has two workflows. Neither has triggers, so builds start only by hand or through the API.
 
-- **`madeira-probe`:** prints Xcode, the SDK, disk space and tools in about a minute.
+- **`madeira-probe`:** prints Xcode, the SDK, disk space and tools. It takes about four minutes, most of them Codemagic's own clone with all submodules. The first probe (16 December 2026) showed macOS 27.0.1, Xcode 27.1 (27A9275), 126 GiB free, passwordless `sudo`, `zstd`, `gh` and `cmake`; no `rustc` or `ninja`; the Metal toolchain not yet installed (`build-ipa.sh` downloads it).
 - **`madeira-app`:**
-  - Checks the commit out at the GitHub runner's workspace path, `/Users/runner/work/Madeira-offline-sync/Madeira-offline-sync`. The restored FreeType (CMake) and FFmpeg (configure stamp) build trees keep that path, and a different one would stop or rebuild them.
+  - Moves Codemagic's checkout (with its submodules) to the GitHub runner's workspace path, `/Users/runner/work/Madeira-offline-sync/Madeira-offline-sync`. The restored FreeType (CMake) and FFmpeg (configure stamp) build trees keep that path, and a different one would stop or rebuild them.
   - Runs `build-with-prebuilt.sh`.
   - Keeps `dist/Madeira.ipa` as an artifact.
   - Uses Xcode 27.1, the same build (27A9275) as the GitHub image.
 
-The personal plan's free minutes are for `mac_mini_m2`. Do not add a payment method: builds beyond the free minutes would be billed.
+The personal plan's free minutes are for `mac_mini_m2`: 250 a month since 16 December 2026. Do not add a payment method: builds beyond the free minutes would be billed.
+
+From Windows, `tools/codemagic/build.ps1` starts a build through the Codemagic API, waits for it and downloads the IPA to `Downloads\Madeira-Codemagic`. It reads the API token from the user variable `CODEMAGIC_API_TOKEN` (Codemagic: Account settings > API token):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\codemagic\build.ps1
+powershell -ExecutionPolicy Bypass -File tools\codemagic\build.ps1 -Workflow madeira-probe
+```
 
 ## Notes
 
