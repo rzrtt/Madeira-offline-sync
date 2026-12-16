@@ -220,12 +220,24 @@ def files():
     return [p for p in dict.fromkeys(paths) if not any(fnmatch.fnmatchcase(p, e) for e in EXCLUDE)]
 
 
+def xcode_version():
+    if os.environ.get('PREBUILT_XCODE'):
+        return os.environ['PREBUILT_XCODE'].split('\n')
+    try:
+        return subprocess.check_output(['xcodebuild', '-version'], text=True).split('\n')
+    except OSError:
+        return ['unknown']
+
+
 def manifest(folder, parts):
     folder = Path(folder)
     value = fingerprint()
     sdk = os.environ['MADEIRA_RUNTIME_SDK']
     runtime_keys = subprocess.check_output(
         [sys.executable, str(ROOT / 'tools/build/runtime-components.py'), 'key', 'all'], text=True)
+    # Packed elsewhere (the Linux export job), the outputs keep the macOS
+    # workspace they were built in.
+    workspace = os.environ.get('PREBUILT_WORKSPACE') or str(ROOT)
     data = {
         'format': FORMAT,
         'tag': tag(value),
@@ -234,11 +246,11 @@ def manifest(folder, parts):
         'runtime_keys': runtime_keys.split(),
         'fex_key': os.environ.get('PREBUILT_FEX_KEY', ''),
         'i386_key': os.environ.get('PREBUILT_I386_KEY', ''),
-        'xcode': subprocess.check_output(['xcodebuild', '-version'], text=True).split('\n'),
+        'xcode': xcode_version(),
         'commit': os.environ.get('PREBUILT_TARGET') or git('rev-parse', 'HEAD').strip(),
         'built_commit': git('rev-parse', 'HEAD').strip(),
         'tree': git('rev-parse', 'HEAD^{tree}').strip(),
-        'workspace': str(ROOT),
+        'workspace': workspace,
         'run': os.environ.get('GITHUB_SERVER_URL', '') and '{}/{}/actions/runs/{}'.format(
             os.environ['GITHUB_SERVER_URL'], os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_RUN_ID']),
         'parts': [{'name': Path(p).name, 'size': Path(p).stat().st_size} for p in parts],

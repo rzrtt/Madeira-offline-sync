@@ -18,6 +18,7 @@ built and published.
    - Uploads only happen when that tag does not exist yet, so a new release appears only when a component's sources change.
    - The release holds `prebuilt.tar.zst.*` (zstd-compressed tar, split below 2 GiB), `SHA256SUMS` and `manifest.json`.
    - The manifest records the runtime SDK key, the Xcode version, the commit, the workspace path and the run that built it.
+   - **Without a macOS runner:** the workflow `.github/workflows/prebuilt.yml` does the same on a Linux runner for every pull request push. It restores the app job's caches with the app job's keys and paths and publishes them. The macOS environment keys come from the newest caches of the pull request. Linux runners are always available, so a release appears within minutes when the last macOS build left the caches for the current sources. A cache miss stops it without publishing.
 2. **Another Mac builds the app.** `tools/build/build-with-prebuilt.sh` runs in a clean checkout and does the following:
    1. Computes the same tag.
    2. Downloads that release and checks it against the checkout and `SHA256SUMS`.

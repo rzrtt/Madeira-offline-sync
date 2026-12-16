@@ -1,0 +1,193 @@
+name: Prebuilt components
+
+# Publishes the components the last macOS build left in this pull request's
+# caches as a release (tools/build/publish-prebuilt.sh), from a Linux runner,
+# so it does not wait for a macOS runner. codemagic.yaml builds the app from it
+# (docs/building-elsewhere.md). The cache keys and paths are the app job's in
+# build.yml, with the macOS build environment keys of the newest caches.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prebuilt-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  export:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: |
+          tag=$(python3 tools/build/prebuilt.py tag)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2>/dev/null; then
+            echo "Prebuilt components $tag: already published"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      # tools/build/ci-input-key.sh's key, rust and graphics fingerprints, as the
+      # newest caches of this pull request carry them.
+      - id: sdk
+        if: steps.tag.outputs.published != 'true'
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os, re, subprocess
+          keys = json.loads(subprocess.check_output(['gh', 'api',
+              f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/caches?ref={os.environ['GITHUB_REF']}"
+              '&sort=created_at&direction=desc&per_page=100', '--jq', '[.actions_caches[].key]']))
+          def newest(name, pattern):
+              found = next((m[1] for m in map(re.compile(pattern).fullmatch, keys) if m), None)
+              if not found:
+                  raise SystemExit(f'no {name} cache in {os.environ["GITHUB_REF"]}: wait for a macOS build')
+              print(f'{name}={found}')
+          newest('key', r'plan19-macOS-ARM64-([0-9a-f]{20})-llvm-ios-.+')
+          newest('rust', r'plan19-([0-9a-f]{20})-rppairing-.+')
+          newest('graphics', r'plan19-([0-9a-f]{20})-dxmt-ios-.+')
+          EOF
+          cat "$GITHUB_OUTPUT"
+      # The plan job's fex and i386 recipes, the runtime keys and the pins.
+      - id: components
+        if: steps.tag.outputs.published != 'true'
+        env:
+          MADEIRA_RUNTIME_SDK: ${{ steps.sdk.outputs.key }}
+        run: |
+          echo "fex=fex-ios-$(git rev-parse HEAD:FEX)-${{ hashFiles('tools/build/build-fex-ios.sh', 'build/fex-ios/build.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "i386=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/dxmt-patches/**', 'patches/apply.sh', 'patches/wine-*.patch', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
+          python3 tools/build/runtime-components.py key all | sed -E 's/^key=runtime-v1-(.+)-([0-9a-f]+)$/\1=runtime-v1-\1-\2/' >> "$GITHUB_OUTPUT"
+          echo "wine=$(git rev-parse HEAD:wine)" >> "$GITHUB_OUTPUT"
+          echo "dxmt=$(git rev-parse HEAD:dxmt)" >> "$GITHUB_OUTPUT"
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-macOS-ARM64-${{ steps.sdk.outputs.key }}-llvm-ios-15.0.7-${{ hashFiles('tools/build/build-llvm-ios.sh') }}
+          path: |
+            toolchains/llvm-ios-build/.madeira-cache.sha256
+            toolchains/llvm-ios-build/lib/*.a
+            toolchains/llvm-ios-build/include
+            toolchains/llvm-project/llvm/include
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.components.outputs.fex }}
+          path: |
+            FEX/build-ios
+            !FEX/build-ios/**/*.o
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.components.outputs.i386 }}
+          path: app/Madeira/i386-windows
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-gnutls-${{ hashFiles('build/gnutls-ios/build.sh', 'build/gnutls-ios/src/**', 'tools/build/sync-gnutls-libs.sh') }}
+          path: |
+            toolchains/gnutls-ios
+            build/gnutls-ios/obj/*.done
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-ffmpeg-${{ hashFiles('build/ffmpeg/build.sh', 'build/ffmpeg/src/**') }}
+          path: |
+            toolchains/ffmpeg-ios
+            build/ffmpeg/obj
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-freetype-${{ hashFiles('build/freetype-ios/build.sh', 'tools/build/build-freetype-ios.sh') }}
+          path: |
+            build/freetype-ios/build
+            research/freetype
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.rust }}-rppairing-${{ hashFiles('build/rppairing-ios/**', '.cargo/**', 'rust-toolchain', 'rust-toolchain.toml') }}
+          path: |
+            app/Madeira/libmadeira_rppairing.a
+            app/Madeira/legal/LICENSES-rppairing-crates.txt
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-wine-host-${{ steps.components.outputs.wine }}-${{ hashFiles('tools/build/build-wine.sh', 'tools/build/setup-llvm-mingw.sh', 'patches/apply.sh', 'patches/wine-*.patch') }}
+          path: |
+            wine/build-macos
+            wine/build-arm64ec
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.graphics }}-dxmt-ios-${{ steps.components.outputs.dxmt }}-${{ steps.components.outputs.wine }}-${{ hashFiles('build/dxmt-ios/build.sh', 'build/dxmt-patches/**', 'patches/apply.sh', 'patches/wine-*.patch', 'tools/build/build-dxmt-ios.sh', 'tools/build/build-shader-headers.sh', 'tools/build/build-llvm-ios.sh', 'build/madeira-d3d12/deps.sh', 'madeira-d3d12/src/**', 'madeira-d3d12/tests/native/**', 'madeira-d3d12/third_party/**', 'app/Madeira/d3d12/**') }}
+          path: |
+            app/Madeira/libdxmt_combined.a
+            build/dxmt-ios/shader-headers
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.dock }}
+          path: .runtime-cache/dock
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.windows }}
+          path: .runtime-cache/windows
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.moltenvk }}
+          path: .runtime-cache/moltenvk
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.zink }}
+          path: .runtime-cache/zink
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.mesa-d3d12 }}
+          path: .runtime-cache/mesa-d3d12
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.vulkan-pe }}
+          path: .runtime-cache/vulkan-pe
+          fail-on-cache-miss: true
+      - if: steps.tag.outputs.published != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.kosmickrisp }}
+          path: .runtime-cache/kosmickrisp
+          fail-on-cache-miss: true
+      - name: Publish prebuilt components
+        if: steps.tag.outputs.published != 'true'
+        env:
+          MADEIRA_RUNTIME_SDK: ${{ steps.sdk.outputs.key }}
+          PREBUILT_TARGET: ${{ github.event.pull_request.head.sha }}
+          PREBUILT_FEX_KEY: ${{ steps.components.outputs.fex }}
+          PREBUILT_I386_KEY: ${{ steps.components.outputs.i386 }}
+          PREBUILT_WORKSPACE: /Users/runner/work/${{ github.event.repository.name }}/${{ github.event.repository.name }}
+          PREBUILT_XCODE: "packed on Linux from the macOS caches of build environment ${{ steps.sdk.outputs.key }}"
+        run: bash tools/build/publish-prebuilt.sh
