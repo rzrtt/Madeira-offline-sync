@@ -1,0 +1,50 @@
+# Building the app outside GitHub Actions
+
+GitHub's `xcode-27` runners are often busy for hours, and a full Madeira build
+needs many of them: LLVM, FEX, Wine, the graphics stack and the runtime
+components take hours to compile. Most builds change only the app. This page
+describes how another Mac builds just the app from components that GitHub
+built and published.
+
+## How it works
+
+1. **GitHub publishes the components.** At the end of the `app` job,
+   `tools/build/publish-prebuilt.sh` packs everything the job restored before
+   `tools/build-ipa.sh`. That covers LLVM, FEX, the i386 DLLs, the seven runtime
+   components, GnuTLS, FFmpeg, FreeType, the pairing library, the Wine host trees
+   and DXMT.
+   - The step uploads them as a pre-release named `prebuilt-<hash>`.
+   - The hash comes from the components' source inputs (`tools/build/prebuilt.py tag`). It is built from the app job's cache keys, evaluated against the committed tree, and from the runtime components' declared inputs.
+   - Uploads only happen when that tag does not exist yet, so a new release appears only when a component's sources change.
+   - The release holds `prebuilt.tar.zst.*` (zstd-compressed tar, split below 2 GiB), `SHA256SUMS` and `manifest.json`.
+   - The manifest records the runtime SDK key, the Xcode version, the commit, the workspace path and the run that built it.
+2. **Another Mac builds the app.** `tools/build/build-with-prebuilt.sh` runs in a clean checkout and does the following:
+   1. Computes the same tag.
+   2. Downloads that release and checks it against the checkout and `SHA256SUMS`.
+   3. Unpacks it and runs `tools/build-ipa.sh` with `MADEIRA_RUNTIME_REUSE=1` and the release's `MADEIRA_RUNTIME_SDK`.
+   4. Checks the IPA: runtime manifest, bundle identifier `com.willfaust.madeora`, and entitlements (written to `dist/entitlements.txt`).
+
+If no release matches the checkout, a component's sources changed since the
+last GitHub build. The script stops and says so. Wait until the GitHub build
+(Build IPA) of that commit finishes, then start the build again.
+
+## Codemagic
+
+`codemagic.yaml` has two workflows. Neither has triggers, so builds start only by hand or through the API.
+
+- **`madeira-probe`:** prints Xcode, the SDK, disk space and tools in about a minute.
+- **`madeira-app`:**
+  - Checks the commit out at the GitHub runner's workspace path, `/Users/runner/work/Madeira-offline-sync/Madeira-offline-sync`. The restored FreeType (CMake) and FFmpeg (configure stamp) build trees keep that path, and a different one would stop or rebuild them.
+  - Runs `build-with-prebuilt.sh`.
+  - Keeps `dist/Madeira.ipa` as an artifact.
+  - Uses Xcode 27.1, the same build (27A9275) as the GitHub image.
+
+The personal plan's free minutes are for `mac_mini_m2`. Do not add a payment method: builds beyond the free minutes would be billed.
+
+## Notes
+
+- **Why `GITHUB_ACTIONS=true`:**
+  - The scripts that reuse restored outputs only do so under `GITHUB_ACTIONS=true`. Those are `build-llvm-ios.sh`, `build-fex-ios.sh`, `build-dxmt-ios.sh`, `build/rppairing-ios/build.sh`, and the i386 step in `build-ipa.sh`.
+  - Changing those scripts would change their GitHub cache keys and rebuild the components there. `build-with-prebuilt.sh` therefore sets `GITHUB_ACTIONS=true` for the build.
+- **Console emulator cores:** not part of the release. They stay off, see `docs/emulators/README.md`.
+- **Plain Mac:** the same script works on any Apple-silicon Mac with Xcode 27 and Homebrew, in a checkout at the workspace path above.

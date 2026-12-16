@@ -489,6 +489,9 @@ jobs:
     # The console cores are optional: the app job runs whatever became of them.
     if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && (needs.plan.outputs.cached == 'true' || (needs.llvm.result == 'success' && needs.fex.result == 'success' && needs.i386.result == 'success' && needs.runtime.result == 'success')) }}
     runs-on: xcode-27
+    # contents: write only to publish the prebuilt components (last step).
+    permissions:
+      contents: write
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
       MADEIRA_PLANNED_IPA: ${{ needs.plan.outputs.ipaenv }}
@@ -714,3 +717,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
+      # The restored components as a release, once per set of their inputs, so
+      # another Mac can build only the app (docs/building-elsewhere.md).
+      - name: Publish prebuilt components
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREBUILT_TARGET: ${{ github.event.pull_request.head.sha || github.sha }}
+          PREBUILT_FEX_KEY: ${{ needs.plan.outputs.fex }}
+          PREBUILT_I386_KEY: ${{ needs.plan.outputs.i386 }}
+        run: bash tools/build/publish-prebuilt.sh

@@ -1,0 +1,59 @@
+# Codemagic builds only the app, from the components a GitHub build of the same
+# sources published as a release (docs/building-elsewhere.md). No triggers:
+# builds start by hand or through the API, to stay within the free minutes.
+workflows:
+  # A one-minute look at the machine: Xcode, SDK, disk, tools.
+  madeira-probe:
+    name: Probe the build machine
+    instance_type: mac_mini_m2
+    max_build_duration: 5
+    environment:
+      xcode: 27.1
+    scripts:
+      - name: Machine
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-build-version
+          ls -d /Applications/Xcode*.app
+          sysctl -n hw.ncpu hw.memsize
+          df -h / "$HOME"
+          if sudo -n true; then echo "sudo: ok"; else echo "sudo: needs a password"; fi
+          for tool in zstd gh brew python3 rustc cmake ninja; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
+          xcodebuild -showComponent MetalToolchain || true
+
+  madeira-app:
+    name: Madeira app (prebuilt components)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      # The GitHub runner's Xcode (xcode-27 image: 27.1, 27A9275).
+      xcode: 27.1
+      vars:
+        MADEIRA_PREBUILT_REPO: rzrtt/Madeira-offline-sync
+        # The GitHub runner's workspace: restored build trees keep this path.
+        MADEIRA_WORKSPACE: /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync
+    scripts:
+      - name: Check out at the GitHub runner's path
+        script: |
+          set -euo pipefail
+          sudo -n mkdir -p "$(dirname "$MADEIRA_WORKSPACE")"
+          sudo -n chown -R "$(id -u):$(id -g)" /Users/runner
+          git init -q "$MADEIRA_WORKSPACE"
+          cd "$MADEIRA_WORKSPACE"
+          git remote add origin "https://github.com/$MADEIRA_PREBUILT_REPO.git"
+          git fetch -q --depth 1 origin "$CM_COMMIT"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Build the app from the prebuilt components
+        script: |
+          set -euo pipefail
+          cd "$MADEIRA_WORKSPACE"
+          tools/build/build-with-prebuilt.sh
+          mkdir -p "$CM_BUILD_DIR/dist"
+          cp dist/Madeira.ipa dist/entitlements.txt dist/build-info.txt "$CM_BUILD_DIR/dist/"
+    artifacts:
+      - dist/Madeira.ipa
+      - dist/entitlements.txt
+      - dist/build-info.txt
