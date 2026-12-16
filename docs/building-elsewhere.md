@@ -40,7 +40,7 @@ of the push.
 - **`madeira-app`:**
   - Moves Codemagic's checkout (with its submodules) to the GitHub runner's workspace path, `/Users/runner/work/Madeira-offline-sync/Madeira-offline-sync`. The restored FreeType (CMake) and FFmpeg (configure stamp) build trees keep that path, and a different one would stop or rebuild them.
   - Runs `build-with-prebuilt.sh`.
-  - Moves the checkout back and keeps the IPA as `dist/Madeira-ipa.zip`, with `dist/entitlements.txt` and `dist/build-info.txt`. Codemagic's artifact step fails ("Something went wrong") on an `.ipa` without a provisioning profile; a test build (16 December 2026) gathered the same IPA renamed to `.zip`, and a 230 MB file. Codemagic zips the other files into one `*_artifacts.zip`.
+  - Moves the checkout back and keeps the IPA as `dist/Madeira-ipa.zip`, with `dist/entitlements.txt` and `dist/build-info.txt`. In two builds Codemagic's artifact step failed ("Something went wrong") on the `.ipa`, most likely because Codemagic reads the signing details of every IPA and this one has no provisioning profile. A test build (16 December 2026) gathered a small IPA renamed to `.zip` and a 230 MB file. Codemagic zips the other files into one `*_artifacts.zip`.
   - Uses Xcode 27.1, the same build (27A9275) as the GitHub image.
 
 The personal plan's free minutes are for `mac_mini_m2`: 250 a month since 16 December 2026. Do not add a payment method: builds beyond the free minutes would be billed.

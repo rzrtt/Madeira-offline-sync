@@ -23,6 +23,35 @@ workflows:
           for tool in zstd gh brew python3 rustc cmake ninja; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
           xcodebuild -showComponent MetalToolchain || true
 
+  # Temporary: does build-ipa.sh's Homebrew step break Codemagic's artifact
+  # step? Same brew install, then one small artifact (a few minutes).
+  madeira-artifact-test:
+    name: Artifact gathering after brew install
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    environment:
+      xcode: 27.1
+    scripts:
+      - name: Before
+        script: |
+          echo "PATH=$PATH"
+          for tool in python3 python3.12 python openssl; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
+          python3 --version
+          ls -la /opt/homebrew/bin/python3* 2>/dev/null || true
+          ps -axo user,pid,command | grep -v grep | grep -i -E 'codemagic|builder|agent|python' | cut -c1-200 | head -20
+      - name: brew install as in build-ipa.sh
+        script: |
+          set -euo pipefail
+          brew install cmake ninja meson pkg-config autoconf automake libtool bison flex sevenzip llvm
+      - name: After
+        script: |
+          for tool in python3 python3.12 python openssl; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
+          python3 --version
+          ls -la /opt/homebrew/bin/python3* 2>/dev/null || true
+          mkdir -p dist
+          echo hello > dist/note.txt
+    artifacts:
+      - dist/note.txt
   madeira-app:
     name: Madeira app (prebuilt components)
     instance_type: mac_mini_m2
@@ -58,9 +87,9 @@ workflows:
           set -euo pipefail
           cd "$MADEIRA_WORKSPACE"
           tools/build/build-with-prebuilt.sh
-      # Codemagic's artifact step fails ("Something went wrong") on an .ipa
-      # without a provisioning profile, so the IPA goes out as a .zip;
-      # tools/codemagic/build.ps1 names it Madeira.ipa again.
+      # Codemagic's artifact step failed ("Something went wrong") on this
+      # unsigned .ipa, which it inspects for signing details. The IPA goes
+      # out as a .zip, and tools/codemagic/build.ps1 names it Madeira.ipa again.
       - name: Hand over the artifacts
         script: |
           set -euo pipefail

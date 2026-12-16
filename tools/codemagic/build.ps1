@@ -72,7 +72,7 @@ foreach ($artefact in $artefacts) {
   $expires = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 600
   $public = Invoke-Codemagic POST "$($artefact.url)/public-url" @{ expiresAt = $expires }
   # codemagic.yaml publishes the IPA as Madeira-ipa.zip: Codemagic's
-  # artifact step fails on an .ipa without a provisioning profile.
+  # artifact step failed on the unsigned .ipa.
   $name = $artefact.name -replace '-ipa\.zip$', '.ipa'
   $target = Join-Path $OutDir $name
   Invoke-WebRequest -Uri $public.url -OutFile $target -UseBasicParsing
