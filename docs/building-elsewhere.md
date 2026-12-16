@@ -43,6 +43,7 @@ of the push.
   - Moves the checkout back and keeps the IPA as `dist/Madeira-ipa.zip`, with `dist/entitlements.txt` and `dist/build-info.txt`. Codemagic zips the two text files into one `*_artifacts.zip`.
   - Sets `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_INSTALL_UPGRADE`, `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK` and `HOMEBREW_NO_INSTALL_CLEANUP`. Without them, the `brew install` in `build-ipa.sh` upgrades Python 3.15, OpenSSL and ca-certificates and removes the old versions. After that, Codemagic's own artifact step fails with "Something went wrong", even for a single text file (test build `6b227f6bfbc23bfa74d347a2`, 16 December 2026). Four builds lost their finished IPA that way.
   - Uses Xcode 27.1, the same build (27A9275) as the GitHub image.
+  - First good build (16 December 2026, `6b2281b94a63f7ad34a18632`, commit `fe42328d`): about 14 minutes, of them 3 for Codemagic's clone and 9 for unpacking and `build-ipa.sh`. Compared with the GitHub IPA of run 49588192540, it has the same bundle identifiers, versions and entitlements (the app ad-hoc signed with extended-virtual-addressing, increased-memory-limit, allow-jit and get-task-allow; the extensions unsigned) and 1439 identical files. The differences are the console cores (that GitHub build had them on: their licences and a larger `Madeira.debug.dylib`), the code signature, `default.metallib` and `runtime-build.json`.
 
 The personal plan's free minutes are for `mac_mini_m2`: 250 a month since 16 December 2026. Do not add a payment method: builds beyond the free minutes would be billed.
 
