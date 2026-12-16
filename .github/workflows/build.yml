@@ -25,6 +25,9 @@ jobs:
       reuse: ${{ steps.ipa.outputs.cache-hit }}
       sdk: ${{ steps.sdk.outputs.key }}
       ipaenv: ${{ steps.sdk.outputs.ipa }}
+      cached: ${{ steps.cached.outputs.all }}
+      fex: ${{ steps.components.outputs.fex }}
+      i386: ${{ steps.components.outputs.i386 }}
     steps:
       - uses: actions/checkout@v4
       - name: Check build reuse rules
@@ -52,6 +55,84 @@ jobs:
           key: ${{ steps.key.outputs.ipa }}
           path: dist/Madeira.ipa
           lookup-only: true
+      # When every native and runtime component is cached, their jobs are skipped
+      # and the app job restores them itself: two macOS runners instead of twelve.
+      # The fex and i386 recipes match those jobs' own (check-ci-component-keys.py).
+      - id: components
+        env:
+          MADEIRA_RUNTIME_SDK: ${{ steps.sdk.outputs.key }}
+        run: |
+          echo "fex=fex-ios-$(git rev-parse HEAD:FEX)-${{ hashFiles('tools/build/build-fex-ios.sh', 'build/fex-ios/build.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "i386=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/dxmt-patches/**', 'patches/apply.sh', 'patches/wine-*.patch', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
+          python3 tools/build/runtime-components.py key all | sed -E 's/^key=runtime-v1-(.+)-([0-9a-f]+)$/\1=runtime-v1-\1-\2/' >> "$GITHUB_OUTPUT"
+      - id: has-llvm
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ runner.os }}-${{ runner.arch }}-${{ steps.sdk.outputs.key }}-llvm-ios-15.0.7-${{ hashFiles('tools/build/build-llvm-ios.sh') }}
+          path: |
+            toolchains/llvm-ios-build/.madeira-cache.sha256
+            toolchains/llvm-ios-build/lib/*.a
+            toolchains/llvm-ios-build/include
+            toolchains/llvm-project/llvm/include
+          lookup-only: true
+      - id: has-fex
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.components.outputs.fex }}
+          path: |
+            FEX/build-ios
+            !FEX/build-ios/**/*.o
+          lookup-only: true
+      - id: has-i386
+        uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.components.outputs.i386 }}
+          path: app/Madeira/i386-windows
+          lookup-only: true
+      - id: has-dock
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.dock }}
+          path: .runtime-cache/dock
+          lookup-only: true
+      - id: has-windows
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.windows }}
+          path: .runtime-cache/windows
+          lookup-only: true
+      - id: has-moltenvk
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.moltenvk }}
+          path: .runtime-cache/moltenvk
+          lookup-only: true
+      - id: has-zink
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.zink }}
+          path: .runtime-cache/zink
+          lookup-only: true
+      - id: has-mesa-d3d12
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.mesa-d3d12 }}
+          path: .runtime-cache/mesa-d3d12
+          lookup-only: true
+      - id: has-vulkan-pe
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.vulkan-pe }}
+          path: .runtime-cache/vulkan-pe
+          lookup-only: true
+      - id: has-kosmickrisp
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.components.outputs.kosmickrisp }}
+          path: .runtime-cache/kosmickrisp
+          lookup-only: true
+      - id: cached
+        run: echo "all=${{ steps.has-llvm.outputs.cache-hit == 'true' && steps.has-fex.outputs.cache-hit == 'true' && steps.has-i386.outputs.cache-hit == 'true' && steps.has-dock.outputs.cache-hit == 'true' && steps.has-windows.outputs.cache-hit == 'true' && steps.has-moltenvk.outputs.cache-hit == 'true' && steps.has-zink.outputs.cache-hit == 'true' && steps.has-mesa-d3d12.outputs.cache-hit == 'true' && steps.has-vulkan-pe.outputs.cache-hit == 'true' && steps.has-kosmickrisp.outputs.cache-hit == 'true' }}" >> "$GITHUB_OUTPUT"
 
   reuse:
     needs: plan
@@ -84,7 +165,7 @@ jobs:
 
   llvm:
     needs: plan
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && needs.plan.outputs.cached != 'true'
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -124,7 +205,7 @@ jobs:
 
   fex:
     needs: plan
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && needs.plan.outputs.cached != 'true'
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -310,7 +391,7 @@ jobs:
 
   i386:
     needs: plan
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && needs.plan.outputs.cached != 'true'
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -360,7 +441,7 @@ jobs:
 
   runtime:
     needs: [plan, llvm]
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && needs.plan.outputs.cached != 'true'
     runs-on: xcode-27
     timeout-minutes: 360
     strategy:
@@ -406,7 +487,7 @@ jobs:
   app:
     needs: [plan, llvm, fex, i386, runtime, melonds, azahar, eden]
     # The console cores are optional: the app job runs whatever became of them.
-    if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && needs.llvm.result == 'success' && needs.fex.result == 'success' && needs.i386.result == 'success' && needs.runtime.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && (needs.plan.outputs.cached == 'true' || (needs.llvm.result == 'success' && needs.fex.result == 'success' && needs.i386.result == 'success' && needs.runtime.result == 'success')) }}
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -420,6 +501,10 @@ jobs:
           submodules: recursive
       - id: sdk
         run: bash tools/build/ci-input-key.sh
+      # Runtime keys from the clean checkout, as the runtime jobs take them; the
+      # runtime jobs are skipped when all of these caches exist (plan's lookup).
+      - id: runtime-keys
+        run: python3 tools/build/runtime-components.py key all | sed -E 's/^key=runtime-v1-(.+)-([0-9a-f]+)$/\1=runtime-v1-\1-\2/' >> "$GITHUB_OUTPUT"
       - id: cache-llvm
         uses: actions/cache/restore@v4
         with:
@@ -432,14 +517,14 @@ jobs:
       - id: cache-fex
         uses: actions/cache/restore@v4
         with:
-          key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.fex.outputs.key }}
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.plan.outputs.fex }}
           path: |
             FEX/build-ios
             !FEX/build-ios/**/*.o
       - id: cache-i386
         uses: actions/cache/restore@v4
         with:
-          key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.i386.outputs.key }}
+          key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.plan.outputs.i386 }}
           path: app/Madeira/i386-windows
       # Console cores (docs/emulators/README.md): each is linked when its library is here.
       - id: cache-melonds
@@ -576,6 +661,34 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           tools/build/build-shader-headers.sh
           build/wine-i386/build.sh
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.dock }}
+          path: .runtime-cache/dock
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.windows }}
+          path: .runtime-cache/windows
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.moltenvk }}
+          path: .runtime-cache/moltenvk
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.zink }}
+          path: .runtime-cache/zink
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.mesa-d3d12 }}
+          path: .runtime-cache/mesa-d3d12
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.vulkan-pe }}
+          path: .runtime-cache/vulkan-pe
+      - uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.runtime-keys.outputs.kosmickrisp }}
+          path: .runtime-cache/kosmickrisp
       - name: Recover runtime components from this run
         continue-on-error: true
         uses: actions/download-artifact@v4

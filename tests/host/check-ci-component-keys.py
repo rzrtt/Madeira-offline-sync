@@ -23,6 +23,10 @@ jobs = dict(zip(parts[1::2], parts[2::2]))
 cache_lines = {name: re.findall(r'^          key: (.+)$', block, re.M) for name, block in jobs.items()}
 recipes = {name: re.search(r'run: echo "key=([^"\n]+)"', jobs[name])[1] for name in ['fex', 'i386']}
 templates = {name: cache_lines[name][0] for name in ['llvm', 'fex', 'i386']}
+# The plan job looks these caches up to skip the component jobs when all are cached.
+plan_recipes = dict(re.findall(r'echo "(fex|i386)=([^"\n]+)"', jobs['plan']))
+assert plan_recipes == recipes, 'the plan job must look up the fex and i386 jobs\' own keys'
+assert cache_lines['plan'].count(cache_lines['llvm'][0]) == 1, 'the plan job must look up the LLVM job\'s key'
 for name, marker in [('mingw', 'mingw-'), ('gnutls', '-gnutls-'), ('ffmpeg', '-ffmpeg-'),
                      ('freetype', '-freetype-'), ('rppairing', '-rppairing-'),
                      ('wine-host', '-wine-host-'), ('dxmt', '-dxmt-ios-')]:
@@ -99,6 +103,9 @@ def keys(changed):
             if name in ['needs.fex.outputs.key', 'needs.i386.outputs.key']:
                 producer = name.split('.')[1]
                 return evaluate(recipes[producer], producer)
+            if name in ['needs.plan.outputs.fex', 'needs.plan.outputs.i386']:
+                producer = name.rsplit('.', 1)[1]
+                return evaluate(plan_recipes[producer], producer)
             return values[name]
 
         text = variable.sub(replace, text)
