@@ -164,7 +164,7 @@ jobs:
 
   melonds:
     needs: plan
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && vars.MADEIRA_EMU_CORES == '1'
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -206,7 +206,7 @@ jobs:
 
   azahar:
     needs: plan
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && vars.MADEIRA_EMU_CORES == '1'
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}
@@ -252,7 +252,7 @@ jobs:
 
   eden:
     needs: plan
-    if: needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.reuse != 'true' && vars.MADEIRA_EMU_CORES == '1'
     runs-on: xcode-27
     env:
       MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}

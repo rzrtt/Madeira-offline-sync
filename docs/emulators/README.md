@@ -175,6 +175,15 @@ libc++ are linked already. A Vulkan core brings and links its own MoltenVK
 (the app has none linked; Mesa's in `gl/` is a separate dylib): a second copy
 of MoltenVK in the process would clash, so check `gl/` before shipping both.
 
+CI builds and links the cores only when the repository variable
+`MADEIRA_EMU_CORES` is `1` (Settings, Secrets and variables, Actions,
+Variables). It is unset for now: the first IPA with all three cores linked
+(build run 49588192540, iPadOS 27.2.1) stopped at launch with SIGABRT while
+dyld ran the app's static initializers (`dyld4::LibSystemHelpers::callInitializer`),
+so one of the cores' C++ static initializers aborts the process before `main`.
+Without the variable the three core jobs are skipped, the app job finds no core
+library, the weak stand-ins stay, and no console appears in the app.
+
 ## Adding a core
 
 1. Build the core as a static library with a bridge exporting one function,
