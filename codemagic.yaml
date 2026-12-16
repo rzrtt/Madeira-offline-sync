@@ -23,34 +23,6 @@ workflows:
           for tool in zstd gh brew python3 rustc cmake ninja; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
           xcodebuild -showComponent MetalToolchain || true
 
-  # Publishes test files only (about three minutes): which artifacts
-  # Codemagic gathers. Remove once madeira-app keeps its IPA.
-  madeira-artifact-test:
-    name: Artifact gathering test
-    instance_type: mac_mini_m2
-    max_build_duration: 5
-    environment:
-      xcode: 27.1
-    scripts:
-      - name: Make test artifacts
-        script: |
-          set -euo pipefail
-          app=dist/t/Payload/Test.app
-          mkdir -p "$app"
-          cp /usr/bin/true "$app/Test"
-          plutil -create xml1 "$app/Info.plist"
-          plutil -insert CFBundleIdentifier -string com.example.test "$app/Info.plist"
-          plutil -insert CFBundleExecutable -string Test "$app/Info.plist"
-          codesign --force --sign - "$app"
-          (cd dist/t && zip -qry ../Test.ipa Payload)
-          cp dist/Test.ipa dist/Test-ipa.zip
-          echo hello > dist/note.txt
-          head -c 230000000 /dev/urandom > dist/big.bin
-          ls -l dist
-    artifacts:
-      - dist/note.txt
-      - dist/big.bin
-      - dist/Test-ipa.zip
   madeira-app:
     name: Madeira app (prebuilt components)
     instance_type: mac_mini_m2
@@ -86,17 +58,19 @@ workflows:
           set -euo pipefail
           cd "$MADEIRA_WORKSPACE"
           tools/build/build-with-prebuilt.sh
-      # Codemagic gathers the artifacts in its own build directory and failed
-      # ("Something went wrong") while that was a link to the workspace.
-      - name: Move the checkout back for the artifacts
+      # Codemagic's artifact step fails ("Something went wrong") on an .ipa
+      # without a provisioning profile, so the IPA goes out as a .zip;
+      # tools/codemagic/build.ps1 names it Madeira.ipa again.
+      - name: Hand over the artifacts
         script: |
           set -euo pipefail
           clone="$(cd "$(dirname "$CM_BUILD_DIR")" && pwd -P)/$(basename "$CM_BUILD_DIR")"
           cd /
           [[ -L "$clone" ]] && rm "$clone"
           mv "$MADEIRA_WORKSPACE" "$clone"
+          mv "$clone/dist/Madeira.ipa" "$clone/dist/Madeira-ipa.zip"
           ls -l "$clone/dist"
     artifacts:
-      - dist/Madeira.ipa
+      - dist/Madeira-ipa.zip
       - dist/entitlements.txt
       - dist/build-info.txt
