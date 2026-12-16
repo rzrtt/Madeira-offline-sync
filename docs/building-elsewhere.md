@@ -40,7 +40,7 @@ of the push.
 - **`madeira-app`:**
   - Moves Codemagic's checkout (with its submodules) to the GitHub runner's workspace path, `/Users/runner/work/Madeira-offline-sync/Madeira-offline-sync`. The restored FreeType (CMake) and FFmpeg (configure stamp) build trees keep that path, and a different one would stop or rebuild them.
   - Runs `build-with-prebuilt.sh`.
-  - Keeps `dist/Madeira.ipa` as an artifact.
+  - Moves the checkout back and keeps `dist/Madeira.ipa`, `dist/entitlements.txt` and `dist/build-info.txt` as artifacts. Codemagic could not gather them while its build directory was only a link to the workspace.
   - Uses Xcode 27.1, the same build (27A9275) as the GitHub image.
 
 The personal plan's free minutes are for `mac_mini_m2`: 250 a month since 16 December 2026. Do not add a payment method: builds beyond the free minutes would be billed.

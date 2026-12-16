@@ -36,8 +36,7 @@ workflows:
         MADEIRA_WORKSPACE: /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync
     scripts:
       # Codemagic's clone already has the submodules: move it there (same
-      # volume, a rename) and leave a link behind for the later steps and the
-      # artifacts.
+      # volume, a rename) for the build, and back afterwards.
       - name: Move the checkout to the GitHub runner's path
         script: |
           set -euo pipefail
@@ -59,7 +58,17 @@ workflows:
           set -euo pipefail
           cd "$MADEIRA_WORKSPACE"
           tools/build/build-with-prebuilt.sh
+      # Codemagic gathers the artifacts in its own build directory and failed
+      # ("Something went wrong") while that was a link to the workspace.
+      - name: Move the checkout back for the artifacts
+        script: |
+          set -euo pipefail
+          clone="$(cd "$(dirname "$CM_BUILD_DIR")" && pwd -P)/$(basename "$CM_BUILD_DIR")"
+          cd /
+          [[ -L "$clone" ]] && rm "$clone"
+          mv "$MADEIRA_WORKSPACE" "$clone"
+          ls -l "$clone/dist"
     artifacts:
-      - /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync/dist/Madeira.ipa
-      - /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync/dist/entitlements.txt
-      - /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync/dist/build-info.txt
+      - dist/Madeira.ipa
+      - dist/entitlements.txt
+      - dist/build-info.txt
