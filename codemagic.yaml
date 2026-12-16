@@ -47,7 +47,12 @@ workflows:
           cd /
           mv "$clone" "$MADEIRA_WORKSPACE"
           ln -s "$MADEIRA_WORKSPACE" "$clone"
-          git -C "$MADEIRA_WORKSPACE" submodule update --init --recursive
+          # Codemagic's own submodule update can stop halfway (a failed fetch
+          # in FEX/External). Submodules it cloned without a checkout already
+          # point at the right commit, so only --force fills their trees.
+          git -C "$MADEIRA_WORKSPACE" submodule update --init --recursive --force
+          git -C "$MADEIRA_WORKSPACE" submodule foreach --quiet --recursive \
+            'test -n "$(git ls-files | head -1)" && test -e "$(git ls-files | head -1)" || { echo "empty submodule: $displaypath" >&2; exit 1; }'
           git -C "$MADEIRA_WORKSPACE" log -1 --format='%H %s'
       - name: Build the app from the prebuilt components
         script: |

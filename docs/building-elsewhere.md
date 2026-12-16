@@ -27,7 +27,10 @@ built and published.
 
 If no release matches the checkout, a component's sources changed since the
 last GitHub build. The script stops and says so. Wait until the GitHub build
-(Build IPA) of that commit finishes, then start the build again.
+(Build IPA) of that commit finishes, then start the build again. Changes to the app alone keep
+the tag, so the existing release still matches. When a macOS build has already
+cached the components of a commit, `prebuilt.yml` publishes them within minutes
+of the push.
 
 ## Codemagic
 
