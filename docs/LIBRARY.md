@@ -333,7 +333,14 @@ in-game menu:
    "JIT 374/560 MB", "(small)" when iPadOS gave the pool less room at launch,
    "FULL" once a DLL did not fit; counted with Live logs off too), battery,
    and the thermal state: Cool, Warm, Hot or Critical; a
-   change is logged as `[thermal]` while the overlay is shown), then
+   change is logged as `[thermal]` while the overlay is shown). The overlay is
+   a switch of each game's own (off for a new game) and a window of its own
+   above the game, so the size of the game's Wine windows never moves or hides
+   it. `[perf-overlay]` lines log the switch at the session's start
+   (`performance=0/1 fields=...`), a change in the menu and where the overlay
+   landed (`shown at (x,y wxh pt)`). Apple's Metal HUD (Developer settings) is
+   another thing: it is drawn into each window's Metal layer, and
+   `[metal-hud] ... relayout to` logs a layer that changed size; then
    **Diagnostics**: **Capture the next frame** and **GPU sync** F1/F6/F5/F0,
    the developer overlay's CAP and F pills, for Direct3D 12 games (shown only with
    `MADEIRA_SESSION_DIAGNOSTICS=1`);

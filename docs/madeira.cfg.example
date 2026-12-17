@@ -67,3 +67,13 @@ env.FEX_EXTENDEDVOLATILEMETADATA = oo2core_5_win64.dll:bink2w64.dll
 
 # MetalFX spatial upscaling factor (Direct3D 11 and 12; choices: 1.5, 2)
 # metalfx-upscale = 1.5
+
+# Own key layout (docs/KEYBOARD_MOUSE.md): a physical key sends another Windows key.
+# Keys by their German label (caret, acute, sharp-s, plus, ...), character (^, ´) or hid:0x35.
+# A game's own config wins key by key; keymap = off there turns it off for that game.
+# key.caret = escape
+# fn-toggle = acute
+# fn-mode = toggle
+# fn.1 = f1
+# fn.sharp-s = f11
+# fn.plus = f12

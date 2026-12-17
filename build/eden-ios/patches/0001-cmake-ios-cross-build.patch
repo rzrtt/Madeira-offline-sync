@@ -1,0 +1,59 @@
+Subject: [PATCH] cmake: build for iOS with one architecture
+
+A single CMAKE_OSX_ARCHITECTURES entry (an iOS cross build) is an ordinary
+single-architecture build: set ARCHITECTURE and ARCHITECTURE_<arch> in the
+including scope instead of the parent one, and do not wrap every source as
+multiarch. iOS has no Carbon, Cocoa or public IOKit framework.
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f647204a..e63d9749 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -510,7 +510,14 @@ endfunction()
+ # Put these BEFORE EXTERNALS or Boost WILL die
+ # =============================================
+ 
+-if (APPLE)
++if (IOS)
++    # iOS has no Carbon, Cocoa or public IOKit. The core is built as static
++    # libraries; the app that embeds it links the frameworks it needs.
++    foreach(fw Metal CoreVideo CoreMedia Security Foundation)
++        find_library(${fw}_LIBRARY ${fw} REQUIRED)
++        list(APPEND PLATFORM_LIBRARIES ${${fw}_LIBRARY})
++    endforeach()
++elseif (APPLE)
+     foreach(fw Carbon Metal Cocoa IOKit CoreVideo CoreMedia Security UniformTypeIdentifiers Foundation)
+         find_library(${fw}_LIBRARY ${fw} REQUIRED)
+         list(APPEND PLATFORM_LIBRARIES ${${fw}_LIBRARY})
+diff --git a/externals/cmake-modules/DetectArchitecture.cmake b/externals/cmake-modules/DetectArchitecture.cmake
+index 105963c8..0fe95355 100644
+--- a/externals/cmake-modules/DetectArchitecture.cmake
++++ b/externals/cmake-modules/DetectArchitecture.cmake
+@@ -35,13 +35,22 @@ This file is based off of Yuzu and Dynarmic.
+ # Do note that situations where multiple architectures are defined
+ # should NOT be too dependent on the architecture
+ # otherwise, you may end up with duplicate code
+-if (CMAKE_OSX_ARCHITECTURES)
++list(LENGTH CMAKE_OSX_ARCHITECTURES _osx_architecture_count)
++if (_osx_architecture_count EQUAL 1)
++    # A single Apple architecture (an iOS cross build, for example) is an
++    # ordinary single-architecture build, not a multiarch one.
++    set(ARCHITECTURE "${CMAKE_OSX_ARCHITECTURES}")
++    set(ARCHITECTURE_${CMAKE_OSX_ARCHITECTURES} 1)
++    add_definitions(-DARCHITECTURE_${CMAKE_OSX_ARCHITECTURES}=1)
++    message(STATUS "[DetectArchitecture] Target architecture: ${ARCHITECTURE}")
++    return()
++elseif (CMAKE_OSX_ARCHITECTURES)
+     set(MULTIARCH_BUILD 1)
+     set(ARCHITECTURE "${CMAKE_OSX_ARCHITECTURES}")
+ 
+     # hope and pray the architecture names match
+-    foreach(ARCH IN ${CMAKE_OSX_ARCHITECTURES})
+-        set(ARCHITECTURE_${ARCH} 1 PARENT_SCOPE)
++    foreach(ARCH IN LISTS CMAKE_OSX_ARCHITECTURES)
++        set(ARCHITECTURE_${ARCH} 1)
+         add_definitions(-DARCHITECTURE_${ARCH}=1)
+     endforeach()
+ 

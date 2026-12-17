@@ -689,7 +689,7 @@ struct SteamGameArtwork: View {
                 if !notDownloaded {
                     Image(systemName: "gamecontroller.fill").font(.largeTitle).foregroundStyle(.secondary)
                 }
-                AsyncImage(url: index < urls.count ? urls[index] : nil) { phase in
+                CachedAsyncImage(url: index < urls.count ? urls[index] : nil) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFill()
@@ -1846,7 +1846,7 @@ struct SteamOfflineSyncSection: View {
         if let working {
             HStack(spacing: 10) { ProgressView(); Text(working).foregroundStyle(.secondary) }
         }
-        LabeledContent("Last sync", value: record?.tried.map(Self.when) ?? L("Never"))
+        LabeledContent("Last sync", value: record?.tried.map { Self.when($0) } ?? L("Never"))
         if let problem = record?.problem, working == nil {
             Text(problem).font(.callout).foregroundStyle(.orange)
         }

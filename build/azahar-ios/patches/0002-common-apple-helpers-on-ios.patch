@@ -1,0 +1,58 @@
+--- a/src/common/CMakeLists.txt
++++ b/src/common/CMakeLists.txt
+@@ -123,12 +123,20 @@
+ 
+ if (APPLE AND NOT ENABLE_LIBRETRO)
+-  target_sources(citra_common PUBLIC
++  # Madeira: PRIVATE, so the helpers are compiled once, into citra_common, and not again into
++  # each target that links it (the bridge and its link check would hold two copies each).
++  target_sources(citra_common PRIVATE
+-    apple_authorization.h
+-    apple_authorization.cpp
+     apple_utils.cpp
+     apple_utils.h
+     apple_utils.mm
+   )
++  # Madeira: camera and microphone permission requests belong to the iOS host app, which has
++  # no usage descriptions for them; nothing in the core libraries asks.
++  if (NOT IOS)
++    target_sources(citra_common PUBLIC
++      apple_authorization.h
++      apple_authorization.cpp
++    )
++  endif()
+ endif()
+ 
+ # Android storage is only used for non-libretro Android builds
+--- a/src/common/apple_utils.mm
++++ b/src/common/apple_utils.mm
+@@ -2,13 +2,21 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <TargetConditionals.h>
++#if !TARGET_OS_IPHONE
+ #import <Cocoa/Cocoa.h>
+ #import <CoreGraphics/CoreGraphics.h>
++#endif
+ #import <Foundation/Foundation.h>
+ 
+ namespace AppleUtils {
+ 
+ float GetRefreshRate() { // TODO: How does this handle multi-monitor? -OS
++#if TARGET_OS_IPHONE
++    // Madeira: iPhone and iPad displays refresh at 60 Hz or faster, and UIScreen may only be used
++    // on the main thread.
++    return 60;
++#else
+     NSScreen* screen = [NSScreen mainScreen];
+     if (screen) {
+         NSDictionary* screenInfo = [screen deviceDescription];
+@@ -23,6 +31,7 @@
+     }
+ 
+     return 60; // Something went wrong, so just return a generic value
++#endif
+ }
+ 
+ int IsLowPowerModeEnabled() {

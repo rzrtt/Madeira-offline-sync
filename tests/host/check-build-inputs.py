@@ -13,12 +13,12 @@ from itertools import product
 root = Path(__file__).resolve().parents[2]
 workflow = (root / '.github/workflows/build.yml').read_text()
 assert 'scripts/' not in workflow and 'research/dxmt' not in workflow
-assert workflow.count('key: ${{ steps.key.outputs.key }}\n    steps:') == 2
-assert workflow.count('key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.key.outputs.key }}') == 2
-assert workflow.count('key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.') == 2
+assert workflow.count('key: ${{ steps.key.outputs.key }}\n    steps:') == 4  # fex, i386 and the azahar and eden console cores
+assert workflow.count('key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.key.outputs.key }}') == 4
+assert workflow.count('key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.') == 4
 script = (root / 'tools/build/ci-input-key.sh').read_text()
-assert workflow.count('run: bash tools/build/ci-input-key.sh') == 7
-assert workflow.count('MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}') == 6
+assert workflow.count('run: bash tools/build/ci-input-key.sh') == 10  # with the melonds, azahar and eden jobs
+assert workflow.count('MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}') == 9
 assert "'.github/workflows/build.yml')" not in workflow, 'workflow-only edits must not rebuild LLVM/FEX'
 assert 'toolchains/llvm-ios-build/.madeira-cache.sha256' in workflow
 assert 'toolchains/gnutls-ios' in workflow and 'build/gnutls-ios/obj/*.done' in workflow
@@ -58,6 +58,11 @@ with tempfile.TemporaryDirectory(prefix='madeira-build-inputs-') as folder:
     assert first == fingerprint()
     assert first == fingerprint({'JOBS': '3'})
     assert first == fingerprint({'ImageVersion': 'different fleet image'}), 'runner rollout metadata is not an SDK change'
+    clang.write_text('clang-test\nTarget: arm64-apple-darwin27.0.0\n')
+    assert first == fingerprint(), "the runner's macOS version (clang's Target line) is not an SDK change"
+    clang.write_text('clang-test\nTarget: arm64-apple-darwin27.2.0\n')
+    assert first == fingerprint(), "the runner's macOS version (clang's Target line) is not an SDK change"
+    clang.write_text('clang-test\n')
     sdk.write_text('27.2\n')
     assert first != fingerprint()
     sdk.write_text('27.1\n')

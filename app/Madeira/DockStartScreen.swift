@@ -419,7 +419,7 @@ struct SteamLaunchBackdrop: View {
         GeometryReader { geometry in
             ZStack {
                 Color.black
-                AsyncImage(url: useCover ? SteamGamesRules.cover(appID) : Self.hero(appID)) { phase in
+                CachedAsyncImage(url: useCover ? SteamGamesRules.cover(appID) : Self.hero(appID)) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFill()

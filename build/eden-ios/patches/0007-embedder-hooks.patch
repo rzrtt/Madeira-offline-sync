@@ -1,0 +1,139 @@
+Subject: [PATCH] common, audio_core, video_core: hooks for an embedding application
+
+Common::Log::SetExternalBackend: formatted log lines to a callback.
+AudioCore::Sink::SetExternalSinkFactory: the embedder's sink for
+AudioEngine::Auto. Vulkan::OpenLibrary on Apple: the library from
+GraphicsContext::GetDriverLibrary() first, as on Android.
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/src/audio_core/sink/sink_details.cpp b/src/audio_core/sink/sink_details.cpp
+index efd8fceb..24530e5c 100644
+--- a/src/audio_core/sink/sink_details.cpp
++++ b/src/audio_core/sink/sink_details.cpp
+@@ -138,7 +138,18 @@ std::vector<std::string> GetDeviceListForSink(Settings::AudioEngine sink_id, boo
+     return GetOutputSinkDetails(sink_id).list_devices(capture);
+ }
+ 
++namespace {
++ExternalSinkFactory external_sink_factory = nullptr;
++} // Anonymous namespace
++
++void SetExternalSinkFactory(ExternalSinkFactory factory) {
++    external_sink_factory = factory;
++}
++
+ std::unique_ptr<Sink> CreateSinkFromID(Settings::AudioEngine sink_id, std::string_view device_id) {
++    if (external_sink_factory != nullptr && sink_id == Settings::AudioEngine::Auto) {
++        return external_sink_factory(device_id);
++    }
+     return GetOutputSinkDetails(sink_id).factory(device_id);
+ }
+ 
+diff --git a/src/audio_core/sink/sink_details.h b/src/audio_core/sink/sink_details.h
+index c8498842..fa05d2b4 100644
+--- a/src/audio_core/sink/sink_details.h
++++ b/src/audio_core/sink/sink_details.h
+@@ -41,5 +41,12 @@ std::vector<std::string> GetDeviceListForSink(Settings::AudioEngine sink_id, boo
+  */
+ std::unique_ptr<Sink> CreateSinkFromID(Settings::AudioEngine sink_id, std::string_view device_id);
+ 
++/**
++ * Lets an application that embeds the core play the audio itself: while a factory is set,
++ * CreateSinkFromID uses it for AudioEngine::Auto. nullptr removes it.
++ */
++using ExternalSinkFactory = std::unique_ptr<Sink> (*)(std::string_view device_id);
++void SetExternalSinkFactory(ExternalSinkFactory factory);
++
+ } // namespace Sink
+ } // namespace AudioCore
+diff --git a/src/common/logging.cpp b/src/common/logging.cpp
+index ed12d525..874ff296 100644
+--- a/src/common/logging.cpp
++++ b/src/common/logging.cpp
+@@ -335,6 +335,21 @@ struct LogcatBackend : public Backend {
+ };
+ #endif
+ 
++/// @brief Backend that hands formatted lines to the embedding application
++struct ExternalBackend final : public Backend {
++    void Write(const Entry& entry) noexcept override {
++        if (write == nullptr)
++            return;
++        auto line = FormatLogMessage(entry);
++        if (!line.empty() && line.back() == '\n')
++            line.pop_back();
++        write(user, entry.log_level, line.c_str());
++    }
++    void Flush() noexcept override {}
++    ExternalWriteFn write = nullptr;
++    void* user = nullptr;
++};
++
+ /// @brief Static state as a singleton.
+ struct Impl {
+     // Well, I mean it's the default constructor!
+@@ -353,6 +368,8 @@ struct Impl {
+ #ifdef __ANDROID__
+         lambda(static_cast<Backend&>(lc_backend));
+ #endif
++        if (external_backend.write)
++            lambda(static_cast<Backend&>(external_backend));
+     }
+ 
+     Filter filter;
+@@ -366,6 +383,7 @@ struct Impl {
+ #ifdef __ANDROID__
+     LogcatBackend lc_backend{};
+ #endif
++    ExternalBackend external_backend{};
+     std::chrono::steady_clock::time_point time_origin{std::chrono::steady_clock::now()};
+ };
+ } // Anonymous namespace
+@@ -423,6 +441,13 @@ void SetColorConsoleBackendEnabled(bool enabled) {
+         logging_instance->color_console_backend.enabled = enabled;
+ }
+ 
++void SetExternalBackend(ExternalWriteFn write, void* user) {
++    if (logging_instance) {
++        logging_instance->external_backend.user = user;
++        logging_instance->external_backend.write = write;
++    }
++}
++
+ void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename, unsigned int line_num, const char* function, fmt::string_view format, const fmt::format_args& args) {
+     if (logging_instance && logging_instance->filter.CheckMessage(log_class, log_level)) {
+         auto const flush = ::Settings::values.log_flush_line.GetValue();
+diff --git a/src/common/logging.h b/src/common/logging.h
+index d273eb0c..d9f90f7c 100644
+--- a/src/common/logging.h
++++ b/src/common/logging.h
+@@ -140,4 +140,9 @@ void Stop();
+ void SetGlobalFilter(const Filter& filter);
+ void SetColorConsoleBackendEnabled(bool enabled);
+ 
++/// Hands every formatted line (no trailing newline) to `write`, for an application that embeds
++/// the core and shows the log itself. nullptr removes it. Call it before emulation starts.
++using ExternalWriteFn = void (*)(void* user, Level level, const char* line);
++void SetExternalBackend(ExternalWriteFn write, void* user);
++
+ } // namespace Common::Log
+diff --git a/src/video_core/vulkan_common/vulkan_library.cpp b/src/video_core/vulkan_common/vulkan_library.cpp
+index d174a9d3..643b6896 100644
+--- a/src/video_core/vulkan_common/vulkan_library.cpp
++++ b/src/video_core/vulkan_common/vulkan_library.cpp
+@@ -20,6 +20,14 @@ std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
+     // Android manages its Vulkan driver from the frontend.
+     return context->GetDriverLibrary();
+ #else
++#ifdef __APPLE__
++    // An application that embeds the core (iOS) knows where its MoltenVK is.
++    if (context != nullptr) {
++        if (auto driver = context->GetDriverLibrary(); driver && driver->IsOpen()) {
++            return driver;
++        }
++    }
++#endif
+     auto library = std::make_shared<Common::DynamicLibrary>();
+ #ifdef __APPLE__
+     const auto libvulkan_filename =

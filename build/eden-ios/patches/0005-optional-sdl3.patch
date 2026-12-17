@@ -1,0 +1,91 @@
+Subject: [PATCH] cmake: ENABLE_SDL3 to build without SDL3
+
+An embedder that feeds input and plays audio itself needs neither the
+SDL3 input driver (with joycon/HIDAPI) nor the SDL3 audio sink. The
+sources already guard their SDL3 use with HAVE_SDL3.
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e63d9749..cfc26350 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -245,6 +245,9 @@ cmake_dependent_option(ENABLE_OPENGL "Enable OpenGL" ON "NOT (WIN32 AND ARCHITEC
+ mark_as_advanced(FORCE ENABLE_OPENGL)
+ 
+ option(ENABLE_WEB_SERVICE "Enable web services (telemetry, etc.)" ON)
++
++# Off for embedders that feed input and take audio themselves (iOS apps).
++option(ENABLE_SDL3 "Build the SDL3 input and audio backends" ON)
+ option(ENABLE_WIFI_SCAN "Enable WiFi scanning" OFF)
+ 
+ cmake_dependent_option(USE_DISCORD_PRESENCE "Enables Discord Rich Presence" OFF "ENABLE_QT" OFF)
+@@ -572,7 +575,7 @@ if (NOT YUZU_STATIC_ROOM)
+         find_package(oaknut)
+     endif()
+ 
+-    if (NOT ANDROID)
++    if (NOT ANDROID AND ENABLE_SDL3)
+         find_package(SDL3)
+     endif()
+ 
+diff --git a/externals/CMakeLists.txt b/externals/CMakeLists.txt
+index a211b7f0..4383a6bf 100644
+--- a/externals/CMakeLists.txt
++++ b/externals/CMakeLists.txt
+@@ -136,7 +136,9 @@ if(ENABLE_CUBEB)
+     endif()
+ endif()
+ 
+-if (NOT YUZU_USE_BUNDLED_SDL3)
++if (NOT ENABLE_SDL3)
++    message(STATUS "SDL3 disabled: no SDL input or audio backends")
++elseif (NOT YUZU_USE_BUNDLED_SDL3)
+     if (NOT WIN32)
+         # Yuzu itself needs: Atomic Audio Events Joystick Haptic Sensor Threads Timers
+         # Since 2.0.18 Atomic+Threads required for HIDAPI/libusb (see https://github.com/libsdl-org/SDL/issues/5095)
+@@ -170,7 +172,7 @@ endif()
+ 
+ # Normalize SDL3 link target across package variants.
+ # Some SDL3 packages export only SDL3::SDL3-shared or SDL3::SDL3-static.
+-if (NOT TARGET SDL3::SDL3)
++if (ENABLE_SDL3 AND NOT TARGET SDL3::SDL3)
+     if (TARGET SDL3::SDL3-shared)
+         add_library(SDL3::SDL3 ALIAS SDL3::SDL3-shared)
+     elseif (TARGET SDL3::SDL3-static)
+diff --git a/src/audio_core/CMakeLists.txt b/src/audio_core/CMakeLists.txt
+index b244d657..1393bd94 100644
+--- a/src/audio_core/CMakeLists.txt
++++ b/src/audio_core/CMakeLists.txt
+@@ -238,11 +238,13 @@ if (ENABLE_CUBEB)
+     target_compile_definitions(audio_core PRIVATE HAVE_CUBEB=1)
+ endif()
+ 
+-target_sources(audio_core PRIVATE
+-    sink/sdl3_sink.cpp
+-    sink/sdl3_sink.h)
++if (ENABLE_SDL3)
++    target_sources(audio_core PRIVATE
++        sink/sdl3_sink.cpp
++        sink/sdl3_sink.h)
+ 
+-target_link_libraries(audio_core PRIVATE SDL3::SDL3)
+-target_compile_definitions(audio_core PRIVATE HAVE_SDL3)
++    target_link_libraries(audio_core PRIVATE SDL3::SDL3)
++    target_compile_definitions(audio_core PRIVATE HAVE_SDL3)
++endif()
+ 
+ create_target_directory_groups(audio_core)
+diff --git a/src/input_common/CMakeLists.txt b/src/input_common/CMakeLists.txt
+index 840602f4..82f9ae2d 100644
+--- a/src/input_common/CMakeLists.txt
++++ b/src/input_common/CMakeLists.txt
+@@ -53,7 +53,7 @@ if (ANDROID)
+         drivers/android.h)
+ 
+     target_link_libraries(input_common PRIVATE android)
+-else()
++elseif (ENABLE_SDL3)
+     target_sources(input_common PRIVATE
+         drivers/joycon.cpp
+         drivers/joycon.h

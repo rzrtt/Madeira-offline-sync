@@ -1442,7 +1442,10 @@ struct ContentView: View {
     private var sessionBody: some View {
         ZStack {
             Color.black
-            MadeiraMetalView()
+            Group {
+                // A console game draws its own screens (Emulators/ConsoleScreen.swift).
+                if library.activeEntry?.consoleSystem != nil { ConsoleScreenView() } else { MadeiraMetalView() }
+            }
                 .onAppear { TouchControlsHost.attach() }
                 .onReceive(NotificationCenter.default.publisher(
                     for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -2571,6 +2574,8 @@ struct ContentView: View {
     /// applies the entry's launch profile and runs the same full sequence as the
     /// developer interface's buttons.
     private func launchLibraryEntry(_ entry: LibraryEntry) {
+        // A console game starts its emulator core instead of Wine (Emulators/).
+        if entry.consoleSystem != nil { launchConsoleEntry(entry); return }
         // madeira-bcd: a game seen for the first time starts with Madeira's recommended
         // settings (GameRecommendationsApply.swift).
         var entry = entry
@@ -2611,6 +2616,20 @@ struct ContentView: View {
         // continues from here once it is on.
         guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(entry) }) else { return }
         startLibraryEntry(entry)
+    }
+
+    /// Play on a console game (docs/emulators/README.md): one session at a time and
+    /// JIT on Play, as for a Windows game, then its core (ConsoleLaunch) instead of Wine.
+    private func launchConsoleEntry(_ entry: LibraryEntry) {
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0, library.current == nil else {
+            library.error = "A session is already running."; return
+        }
+        if let held = ConsoleLaunch.blocker(entry) {
+            if held.restart { library.restartNotice = held.message } else { library.error = held.message }
+            return
+        }
+        guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { ConsoleLaunch.start(entry) }) else { return }
+        ConsoleLaunch.start(entry)
     }
 
     /// The rest of Play, with JIT on: checks the entry's launch profile and starts it.
@@ -2806,6 +2825,8 @@ struct ContentView: View {
             } else {
                 _ = try? MadeiraConfig.applyGame(nil)   // no library game: no game's own lines
             }
+            // The keymap in force (madeira.cfg's and this game's key./fn. lines), for the log.
+            HardwareInput.keymapSessionStarted()
 
             // Step 1: Allocate JIT pool (BRK suspends entire process)
             // 128 MB was enough for cube but Thumper exhausts it (more PE
@@ -3595,6 +3616,8 @@ struct ContentView: View {
             // Offline play (docs/OFFLINE_SYNC.md): Valve's client asks for its offline sign-in at
             // once when the app could not reach Steam a moment ago; Play online signs in online.
             DockOffline.requestOverride = online ? false : SteamOwnedLibrary.shared.dockOfflineRequest()
+            logStore.log("[library-args] Dock start app=\(game.id): '\(LaunchArgumentText.plain(profile?.arguments ?? "").prefix(200))'"
+                         + (profile == nil ? " (no library entry)" : ""))
             MadeiraDock.configure(game, launchOption: launchOption, arguments: LaunchArgumentText.plain(profile?.arguments ?? ""))
             // "Steam starts" (DockStartProgram): the chosen program takes the place of the
             // one Steam's launch entry names, or the kept launcher goes back. No session runs.
@@ -4614,6 +4637,8 @@ extension ControlAction {
     /// Xbox face colours. Everything else is uncoloured: a wash of tint on every
     /// button would make the four that mean something unreadable.
     var padTint: Color? {
+        // A console's face buttons are not the Xbox colours.
+        if ConsoleControls.activeSystem != nil { return nil }
         switch padName {
         case "A": return Color(red: 0.36, green: 0.76, blue: 0.30)
         case "B": return Color(red: 0.88, green: 0.28, blue: 0.24)
@@ -4662,27 +4687,27 @@ struct TouchControlButton: View {
                         .font(.system(size: size.height * 0.40, weight: .semibold))
                         .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.88))
                 } else {
-                    Text(a.padFaceLabel)
-                        .font(.system(size: size.height * (a.padFaceLabel.count > 2 ? 0.24 : 0.40), weight: .semibold))
+                    Text(a.shownFaceLabel)
+                        .font(.system(size: size.height * (a.shownFaceLabel.count > 2 ? 0.24 : 0.40), weight: .semibold))
                         .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.92))
                 }
             }
             .frame(width: size.width, height: size.height)
             .glassFace(GlassShape(circle: true, tint: a.padTint, solid: solid))
         case .small:
-            Text(a.padFaceLabel)
+            Text(a.shownFaceLabel)
                 .font(.system(size: size.height * 0.36, weight: .semibold))
                 .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.85))
                 .frame(width: size.width, height: size.height)
                 .glassFace(GlassShape(circle: true, solid: solid))
         case .wide:
-            Text(a.padFaceLabel)
+            Text(a.shownFaceLabel)
                 .font(.system(size: size.height * 0.42, weight: .semibold))
                 .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.88))
                 .frame(width: size.width, height: size.height)
                 .glassFace(GlassShape(cornerRadius: size.height * 0.30, solid: solid))
         case .capsule:
-            Text(a.padFaceLabel)
+            Text(a.shownFaceLabel)
                 .font(.system(size: size.height * 0.40, weight: .semibold))
                 .kerning(0.6)
                 .minimumScaleFactor(0.5)

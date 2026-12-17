@@ -1,0 +1,27 @@
+Subject: [PATCH] cmake: an out-of-tree frontend built with the core libraries
+
+YUZU_EMBEDDER_DIR names a directory that is added after the core
+libraries and the in-tree frontends, so an embedding application's
+frontend (Madeira's bridge) is compiled with exactly the flags and
+definitions Eden's own frontends get (-fno-rtti, the libc++ and Boost
+settings, the feature definitions) and links the targets directly.
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index a2abc7d1..26da0ae6 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -295,4 +295,12 @@ if (ANDROID)
+     target_include_directories(yuzu-android PRIVATE android/app/src/main)
+ endif()
+ 
++# An out-of-tree frontend that embeds the core libraries: it is configured
++# here, after them, so it gets the same flags and definitions as the
++# frontends above.
++set(YUZU_EMBEDDER_DIR "" CACHE PATH "Out-of-tree frontend to build with the core libraries")
++if (YUZU_EMBEDDER_DIR)
++    add_subdirectory(${YUZU_EMBEDDER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/embedder)
++endif()
++
+ include(GenerateDepHashes)

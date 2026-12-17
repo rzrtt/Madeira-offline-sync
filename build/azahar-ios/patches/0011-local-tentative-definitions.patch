@@ -1,0 +1,22 @@
+--- a/externals/libressl/crypto/objects/obj_xref.c
++++ b/externals/libressl/crypto/objects/obj_xref.c
+@@ -60,7 +60,7 @@
+ #include "obj_xref.h"
+ 
+ DECLARE_STACK_OF(nid_triple)
+-STACK_OF(nid_triple) *sig_app, *sigx_app;
++static STACK_OF(nid_triple) *sig_app, *sigx_app;
+ 
+ static int
+ sig_cmp(const nid_triple *a, const nid_triple *b)
+--- a/externals/zstd/contrib/seekable_format/zstdseek_compress.c
++++ b/externals/zstd/contrib/seekable_format/zstdseek_compress.c
+@@ -47,7 +47,7 @@
+     /* for use when streaming out the seek table */
+     U32 seekTablePos;
+     U32 seekTableIndex;
+-} framelog_t;
++};
+ 
+ struct ZSTD_seekable_CStream_s {
+     ZSTD_CStream* cstream;

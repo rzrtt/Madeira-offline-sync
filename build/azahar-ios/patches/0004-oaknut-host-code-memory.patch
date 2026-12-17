@@ -1,0 +1,142 @@
+--- a/externals/oaknut/include/oaknut/code_block.hpp
++++ b/externals/oaknut/include/oaknut/code_block.hpp
+@@ -23,16 +23,52 @@
+ 
+ namespace oaknut {
+ 
++// Executable memory that the host application hands out (Madeira). On iOS an app gets executable
++// memory only from a pool that a debugger prepared: two views of the same pages, code is written
++// through the writable view and runs at the executable address. While `allocate` is set, every new
++// CodeBlock takes its memory from the host and never changes page protection itself.
++struct HostCodeMemory {
++    void* user = nullptr;
++    // Returns the executable address of at least `min_size` and at most `size` bytes, stores the
++    // writable view of the same bytes in *rw and their count in *actual; nullptr when out of memory.
++    void* (*allocate)(void* user, std::size_t size, std::size_t min_size, void** rw, std::size_t* actual) = nullptr;
++    void (*release)(void* user, void* rx, std::size_t size) = nullptr;
++    // Makes code written through the writable view visible at [rx, rx + size).
++    void (*invalidate)(void* user, void* rx, std::size_t size) = nullptr;
++};
++
++inline HostCodeMemory host_code_memory{};
++
+ class CodeBlock {
+ public:
+     explicit CodeBlock(std::size_t size)
++        : CodeBlock(size, size)
++    {}
++
++    // With host code memory the block can be smaller than `size`, but not smaller than
++    // `min_size`; size() returns what it got.
++    CodeBlock(std::size_t size, std::size_t min_size)
+         : m_size(size)
+     {
++        if (host_code_memory.allocate) {
++            m_host = host_code_memory;
++            void* rw = nullptr;
++            std::size_t actual = 0;
++            void* rx = m_host.allocate(m_host.user, size, std::min(min_size, size), &rw, &actual);
++            if (rx == nullptr || rw == nullptr || actual < std::min(min_size, size) || actual > size)
++                throw std::bad_alloc{};
++            m_memory = (std::uint32_t*)rx;
++            m_wmem = (std::uint32_t*)rw;
++            m_size = actual;
++            return;
++        }
++
+ #if defined(_WIN32)
+         m_memory = (std::uint32_t*)VirtualAlloc(nullptr, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+ #elif defined(__APPLE__)
+ #    if TARGET_OS_IPHONE
+-        m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
++        // Executable memory on iOS comes only from the host (HostCodeMemory above).
++        throw std::bad_alloc{};
+ #    else
+         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
+ #    endif
+@@ -46,6 +82,7 @@
+ 
+         if (m_memory == nullptr)
+             throw std::bad_alloc{};
++        m_wmem = m_memory;
+     }
+ 
+     ~CodeBlock()
+@@ -53,6 +90,11 @@
+         if (m_memory == nullptr)
+             return;
+ 
++        if (m_host.release) {
++            m_host.release(m_host.user, m_memory, m_size);
++            return;
++        }
++
+ #if defined(_WIN32)
+         VirtualFree((void*)m_memory, 0, MEM_RELEASE);
+ #else
+@@ -65,31 +107,51 @@
+     CodeBlock(CodeBlock&&) = delete;
+     CodeBlock& operator=(CodeBlock&&) = delete;
+ 
++    // The address code runs at.
+     std::uint32_t* ptr() const
+     {
+         return m_memory;
+     }
+ 
++    // Where code is written: ptr() itself unless the host keeps a separate writable view.
++    std::uint32_t* wptr() const
++    {
++        return m_wmem;
++    }
++
++    std::size_t size() const
++    {
++        return m_size;
++    }
++
+     void protect()
+     {
++        if (m_host.allocate)
++            return;
+ #if defined(__APPLE__) && !TARGET_OS_IPHONE
+         pthread_jit_write_protect_np(1);
+-#elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
++#elif defined(__NetBSD__) || defined(__OpenBSD__)
+         mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
+ #endif
+     }
+ 
+     void unprotect()
+     {
++        if (m_host.allocate)
++            return;
+ #if defined(__APPLE__) && !TARGET_OS_IPHONE
+         pthread_jit_write_protect_np(0);
+-#elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
++#elif defined(__NetBSD__) || defined(__OpenBSD__)
+         mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
+ #endif
+     }
+ 
+     void invalidate(std::uint32_t* mem, std::size_t size)
+     {
++        if (m_host.invalidate) {
++            m_host.invalidate(m_host.user, mem, size);
++            return;
++        }
+ #if defined(__APPLE__)
+         sys_icache_invalidate(mem, size);
+ #elif defined(_WIN32)
+@@ -136,8 +198,10 @@
+     }
+ 
+ protected:
+-    std::uint32_t* m_memory;
++    std::uint32_t* m_memory = nullptr;
++    std::uint32_t* m_wmem = nullptr;
+     std::size_t m_size = 0;
++    HostCodeMemory m_host{};
+ };
+ 
+ }  // namespace oaknut

@@ -75,11 +75,14 @@ MERGED = {'msfs-2024', 'counter-strike-2', 'breakneck', 'spelunky-2', 'albion-on
           'life-is-strange-remastered', 'life-is-strange-2', 'project-zomboid', 'spiderheck', 'rounds', 'plateup',
           'final-fantasy-tactics-ivalice-chronicles', 'jetboard-joust', 'dead-as-disco', 'tung', 'sekiro-shadows-die-twice', 'stardew-valley',
           'glyphica-typing-survival', 'the-adventures-of-elliot', 'the-escapists-2', 'garrys-mod', 'persona-3-reload'}
+# Steam titles with a list of this fork's own, not merged from the community lists:
+# Euro Truck Simulator 2 (its window stays 132x38 in a Dock session, owner's iPad, 2026-12-15).
+OWN_TITLES = {'euro-truck-simulator-2'}
 assert set(presets) == {'rdr2-steam', 'rdr2-other', 'gta5e-steam', 'gta5e-other', 'gta5l-steam', 'gta5l-other', 'gta4-steam',
                         'ghost-of-tsushima', 'god-of-war', 'horizon-zero-dawn', 'horizon-forbidden-west', 'ratchet-clank-rift-apart',
                         'crysis-remastered', 'crysis-2-remastered', 'crysis-3-remastered', 'rockstar-launcher', 'rockstar-launcher-setup',
                         'steam-big-picture', 'dark-souls-remastered', 'dark-souls-iii', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2',
-                        'standard'} | MERGED, \
+                        'standard'} | MERGED | OWN_TITLES, \
     sorted(presets)
 assert ('static let all = [rdr2Steam, rdr2Other, gta5EnhancedSteam, gta5EnhancedOther, gta5LegacySteam, gta5LegacyOther, gta4Steam,\n'
         '                      ghostOfTsushima, godOfWar, horizonZeroDawn, horizonForbiddenWest, ratchetClankRiftApart, crysisRemastered,\n'
@@ -106,9 +109,12 @@ assert 'if let mode = rec.launchMode { entry.launchMode = mode == "desktop" ? mo
 assert 'if let on = rec.startServices { entry.startServices = on ? true : nil }' in apply_src
 # Every merged list is in the recognition table, once.
 titles_src = block(lists_src, '    static let steamTitles: [SteamTitle] = [', '\n    ]\n')
-for ident in MERGED:
+for ident in MERGED | OWN_TITLES:
     assert titles_src.count('list: %s)' % presets[ident]['name']) == 1, ident
-assert titles_src.count('SteamTitle(') == len(MERGED)
+assert titles_src.count('SteamTitle(') == len(MERGED | OWN_TITLES)
+ets2 = presets['euro-truck-simulator-2']
+assert ets2['version'] == 1 and ets2['lines'][-2:] == ['env.MADEIRA_EC_HOOK_TRACE = 0', 'env.MADEIRA_TINY_WINDOW_FIX = 1'], ets2
+assert 'SteamTitle(appIDs: [227300], folders: ["euro truck simulator 2"],' in titles_src
 # ml2021: the Big Picture entry (C:\big-picture.bat) is recognised by its batch name and gets the Steam Big Picture list
 assert 'if last == "big-picture.bat" { return steamBigPicture }' in lists_src
 assert 'static var bigPictureEntry: LibraryEntry' in library and 'relativePath: "big-picture.bat"' in library \
@@ -167,7 +173,9 @@ for ident, p in presets.items():
         p['tested'], p['fork'] = [line for line in p['lines'][2:] if not line.startswith('#')], []
         continue
     # The Fallout lists are the standard one plus a switch: the games ran with it. Persona 3 Reload's is the list as it ran.
-    if ident in ('standard', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2', 'persona-3-reload'):
+    # Euro Truck Simulator 2 ran with the standard list (owner's iPad, 2026-12-15); its list adds the tiny-window switch.
+    if ident in ('standard', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2', 'persona-3-reload',
+                 'euro-truck-simulator-2'):
         assert not set(FORK_DEFAULTS) & set(p['lines']), (ident, "the standard list has none of madeira-bcd's defaults")
         p['tested'], p['fork'] = p['lines'][2:], []
         continue
@@ -545,7 +553,7 @@ assert other_legacy['tested'] == [line for line in legacy['tested'] if not line.
 assert other_legacy['switches'] == legacy['switches'] and other_legacy['version'] == 1, other_legacy
 
 # Where the app applies them.
-save = block(library, '    func save(_ entry: LibraryEntry, metadata: Bool = false) {', '\n    }\n')
+save = block(library, '    func save(_ entry: LibraryEntry, metadata: Bool = false, caller: String = #fileID, line: Int = #line) {', '\n    }\n')
 assert save.index('let isNew = !next.contains { $0.id == entry.id || (entry.steamAppID != nil && $0.steamAppID == entry.steamAppID) }') \
     < save.index('GameRecommendations.prepare(&entry, new: isNew)') < save.index('persist(next, metadata:')
 init = block(library, '    private init() {\n        refreshFlag()', '\n    }\n')
@@ -556,7 +564,7 @@ steam_apply = block(library, '    private func applySteamMetadata() {', '\n    }
 assert 'GameRecommendations.prepare(&fresh, new: true)' in steam_apply and 'GameRecommendations.prepare(&next[i])' in steam_apply
 assert 'guard !readOnly' in apply_all and 'GameRecommendations.prepare(&next[i])' in apply_all and 'persist(next)' in apply_all
 detail = block(library, 'struct LibraryDetail: View {', '\n/// madeira-bcd: a game\'s own options as the fork stores them')
-assert '.onAppear {\n                migrateEntryOptions()\n                prepareRecommendation()\n                reloadBCD()\n            }' in detail
+assert '.onAppear {\n                migrateEntryOptions()\n                prepareRecommendation()\n                reloadBCD()\n' in detail
 assert 'let isNew = !model.entries.contains { $0.id == entry.id }' in detail
 assert 'if GameRecommendations.prepare(&entry, new: isNew) { model.save(entry) }' in detail
 # Adding a game by hand opens its page with the entry the library stored.

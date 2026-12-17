@@ -185,7 +185,7 @@ struct GOGGameArtwork: View {
                 ZStack {
                     Color(uiColor: .secondarySystemFill)
                     Image(systemName: "gamecontroller.fill").font(.largeTitle).foregroundStyle(.secondary)
-                    AsyncImage(url: item.cover) { image in
+                    CachedAsyncImage(url: item.cover) { image in
                         image.resizable().scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).clipped()
                     } placeholder: { Color.clear }
                 }.frame(width: geometry.size.width, height: geometry.size.height).clipped()

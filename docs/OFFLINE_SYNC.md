@@ -91,3 +91,14 @@ saves**, **Keep this device's saves (replace the cloud's)** and **Start without
 changing either**; the saves that get replaced are backed up first. Cancel ends
 the start; the JIT pool is taken, so Madeira needs a restart before another
 game. Log tags: `[steam-online]`, `[steam-offline]`.
+
+## Artwork offline
+
+Covers and store art that came over the network are kept in Application Support
+(`madeira-covers/` for the library grid, `madeira-art-cache/` for the store
+sections, the Steam list, the start screen, the launch curtain and the glow).
+iOS does not clear these folders when storage runs low, so art seen once shows
+offline and is not downloaded again. Both folders are left out of backups.
+`madeira-art-cache/` keeps at most 400 MB (least recently used removed first)
+and remembers a missing image (404) for a week. Folders an older build kept in
+Caches move over once.

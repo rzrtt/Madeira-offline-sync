@@ -2,7 +2,10 @@
 set -euo pipefail
 xcode=$(xcodebuild -version)
 sdk=$(xcrun --sdk iphoneos --show-sdk-version)
-compiler=$(xcrun clang --version)
+# Without clang's "Target: arm64-apple-darwinNN.N.N" line: it names the runner's
+# macOS version, which a runner image rollout changes while Xcode, the SDKs and
+# the compiler stay the same.
+compiler=$(xcrun clang --version | sed '/^Target:/d')
 sdk_build=$(xcrun --sdk iphoneos --show-sdk-build-version)
 macos_sdk=$(xcrun --sdk macosx --show-sdk-version)
 macos_sdk_build=$(xcrun --sdk macosx --show-sdk-build-version)

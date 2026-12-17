@@ -1,0 +1,53 @@
+Subject: [PATCH] ffmpeg: cross-compile the external FFmpeg for iOS
+
+Uses the SDK path, architecture and deployment target CMake resolved,
+links with the compiler driver instead of the raw ld64, and disables the
+Apple media frameworks so the archive needs none of them.
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/externals/ffmpeg/CMakeLists.txt b/externals/ffmpeg/CMakeLists.txt
+index f1bf099c..07aaa62e 100644
+--- a/externals/ffmpeg/CMakeLists.txt
++++ b/externals/ffmpeg/CMakeLists.txt
+@@ -29,6 +29,31 @@ if (NOT YUZU_USE_BUNDLED_FFMPEG)
+             --extra-ldflags="-nostdlib"
+         )
+         set(FFmpeg_IS_CROSS_COMPILING TRUE)
++    elseif (IOS)
++        # iOS: the SDK CMake resolved (a path with the Ninja and Makefile
++        # generators), the target's architecture and deployment target. The
++        # compiler driver links (the later --ld wins over CMAKE_LINKER, which
++        # is the raw ld64). No Apple media frameworks: FFmpeg decodes in
++        # software and the frames go to Vulkan.
++        set(FFmpeg_IOS_FLAGS
++            "-arch ${CMAKE_OSX_ARCHITECTURES} -isysroot ${CMAKE_OSX_SYSROOT} -miphoneos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
++        list(APPEND FFmpeg_CROSS_COMPILE_FLAGS
++            --enable-cross-compile
++            --arch=aarch64
++            --target-os=darwin
++            --ld=${CMAKE_C_COMPILER}
++            --disable-appkit
++            --disable-audiotoolbox
++            --disable-avfoundation
++            --disable-coreimage
++            --disable-iconv
++            --disable-sdl2
++            --disable-securetransport
++            --disable-videotoolbox
++            "--extra-cflags=${FFmpeg_IOS_FLAGS}"
++            "--extra-ldflags=${FFmpeg_IOS_FLAGS}"
++        )
++        set(FFmpeg_IS_CROSS_COMPILING TRUE)
+     # User attempts to do a FFmpeg cross compilation because...
+     # Here we just quickly test against host/system processors not matching
+     # TODO: Test for versions not matching as well?
+@@ -62,7 +87,7 @@ elseif (ANDROID)
+         --enable-mediacodec
+         --enable-jni
+     )
+-elseif (UNIX AND NOT DEFINED FFmpeg_IS_CROSS_COMPILING AND NOT ANDROID)
++elseif (UNIX AND NOT DEFINED FFmpeg_IS_CROSS_COMPILING AND NOT ANDROID AND NOT IOS)
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(LIBVA libva)
+     pkg_check_modules(CUDA cuda)

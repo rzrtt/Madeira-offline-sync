@@ -1,0 +1,83 @@
+# Codemagic builds only the app, from the components a GitHub build of the same
+# sources published as a release (docs/building-elsewhere.md). No triggers:
+# builds start by hand or through the API, to stay within the free minutes.
+workflows:
+  # A one-minute look at the machine: Xcode, SDK, disk, tools.
+  madeira-probe:
+    name: Probe the build machine
+    instance_type: mac_mini_m2
+    max_build_duration: 5
+    environment:
+      xcode: 27.1
+    scripts:
+      - name: Machine
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-build-version
+          ls -d /Applications/Xcode*.app
+          sysctl -n hw.ncpu hw.memsize
+          df -h / "$HOME"
+          if sudo -n true; then echo "sudo: ok"; else echo "sudo: needs a password"; fi
+          for tool in zstd gh brew python3 rustc cmake ninja; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
+          xcodebuild -showComponent MetalToolchain || true
+
+  madeira-app:
+    name: Madeira app (prebuilt components)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      # The GitHub runner's Xcode (xcode-27 image: 27.1, 27A9275).
+      xcode: 27.1
+      vars:
+        MADEIRA_PREBUILT_REPO: rzrtt/Madeira-offline-sync
+        # The GitHub runner's workspace: restored build trees keep this path.
+        MADEIRA_WORKSPACE: /Users/runner/work/Madeira-offline-sync/Madeira-offline-sync
+        # build-ipa.sh's brew install must not touch what the image has: its
+        # upgrades and cleanup (Python 3.15, OpenSSL, ca-certificates) broke
+        # Codemagic's own artifact step ("Something went wrong"), even for a
+        # text file (test build 6b227f6bfbc23bfa74d347a2, 16 December 2026).
+        HOMEBREW_NO_AUTO_UPDATE: 1
+        HOMEBREW_NO_INSTALL_UPGRADE: 1
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        HOMEBREW_NO_INSTALL_CLEANUP: 1
+    scripts:
+      # Codemagic's clone already has the submodules: move it there (same
+      # volume, a rename) for the build, and back afterwards.
+      - name: Move the checkout to the GitHub runner's path
+        script: |
+          set -euo pipefail
+          sudo -n mkdir -p "$(dirname "$MADEIRA_WORKSPACE")"
+          sudo -n chown -R "$(id -u):$(id -g)" /Users/runner
+          clone=$(cd "$CM_BUILD_DIR" && pwd -P)
+          cd /
+          mv "$clone" "$MADEIRA_WORKSPACE"
+          ln -s "$MADEIRA_WORKSPACE" "$clone"
+          # Codemagic's own submodule update can stop halfway (a failed fetch
+          # in FEX/External). Submodules it cloned without a checkout already
+          # point at the right commit, so only --force fills their trees.
+          git -C "$MADEIRA_WORKSPACE" submodule update --init --recursive --force
+          git -C "$MADEIRA_WORKSPACE" submodule foreach --quiet --recursive \
+            'test -n "$(git ls-files | head -1)" && test -e "$(git ls-files | head -1)" || { echo "empty submodule: $displaypath" >&2; exit 1; }'
+          git -C "$MADEIRA_WORKSPACE" log -1 --format='%H %s'
+      - name: Build the app from the prebuilt components
+        script: |
+          set -euo pipefail
+          cd "$MADEIRA_WORKSPACE"
+          tools/build/build-with-prebuilt.sh
+      # The IPA goes out as a .zip (Codemagic inspects .ipa artifacts for
+      # their signing); tools/codemagic/build.ps1 names it Madeira.ipa again.
+      - name: Hand over the artifacts
+        script: |
+          set -euo pipefail
+          clone="$(cd "$(dirname "$CM_BUILD_DIR")" && pwd -P)/$(basename "$CM_BUILD_DIR")"
+          cd /
+          [[ -L "$clone" ]] && rm "$clone"
+          mv "$MADEIRA_WORKSPACE" "$clone"
+          mv "$clone/dist/Madeira.ipa" "$clone/dist/Madeira-ipa.zip"
+          ls -l "$clone/dist"
+    artifacts:
+      - dist/Madeira-ipa.zip
+      - dist/entitlements.txt
+      - dist/build-info.txt

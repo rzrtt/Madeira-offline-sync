@@ -661,7 +661,382 @@ enum AutoLock {
     }
 }
 
+// MARK: Own key layout (keymap)
+//
+// A physical key can send another Windows key, globally (Documents/madeira.cfg)
+// or for one game (Game details › This game's config), the game's line winning
+// key by key (owner, 2026-12-17: an iPad Magic Keyboard has no Esc and no F-row):
+//
+//     key.caret = escape        the key left of 1 sends Esc
+//     fn-toggle = acute         this key switches the Fn layer on and off and
+//                               never reaches Windows
+//     fn-mode = toggle          or hold: the layer is on only while it is held
+//     fn.1 = f1                 while the layer is on (with fn-toggle and no
+//                               fn.* line at all: 1-0 = F1-F10, ß = F11, + = F12)
+//     keymap = off              nothing of the above (a game's own config)
+//     keymap-iso-swap = 1       the keyboard reports 0x35 and 0x64 swapped
+//     keymap-log = all          [keymap] names every key press, not only the
+//                               remapped ones (a password would be logged too)
+//
+// A physical key is named by its German (ISO-DE) label (caret, acute, sharp-s,
+// plus, hash, less, ue, oe, ae, minus, y, z, 1 ...), by the character printed
+// on it (^, ´, ß, +, #, <, ...) or by its HID usage (hid:0x35). A target is a
+// Windows key name (escape, f1-f24, tab, enter, ...), vk:0x.., another
+// physical key's name (that key's own Windows key), none (nothing), or off on
+// a game's line to drop the global line for that key. The scan code is not
+// chosen here: driver_ios.c derives it from the virtual key (Esc 0x01,
+// F1-F10 0x3B-0x44, F11 0x57, F12 0x58), as for every other key.
+//
+// Keys resolve on the raw GCKeyboard path, before Windows' character
+// processing: a German dead key (^, ´) sends its target and never types text.
+// What a key sent when it went down is what is released when it comes up, also
+// when the Fn layer was switched in between. With no key./fn-toggle line the
+// keyboard path is exactly the one without a keymap.
+
+enum KeymapNames {
+    /// Physical keys by their label on a German (ISO-DE) keyboard -> HID usage.
+    static let physical: [String: Int] = {
+        var m: [String: Int] = [:]
+        for (i, c) in "abcdefghijklmnopqrstuvwx".enumerated() { m[String(c)] = 0x04 + i }
+        m["z"] = 0x1C; m["y"] = 0x1D                        // QWERTZ: Z sits where US has Y
+        for d in 1...9 { m[String(d)] = 0x1D + d }
+        m["0"] = 0x27
+        let named: [(String, Int)] = [
+            ("enter", 0x28), ("return", 0x28), ("escape", 0x29), ("esc", 0x29),
+            ("backspace", 0x2A), ("tab", 0x2B), ("space", 0x2C),
+            ("sharp-s", 0x2D), ("ss", 0x2D), ("szlig", 0x2D), ("ß", 0x2D), ("?", 0x2D),
+            ("acute", 0x2E), ("´", 0x2E), ("`", 0x2E),
+            ("ue", 0x2F), ("u-umlaut", 0x2F), ("ü", 0x2F),
+            ("plus", 0x30), ("+", 0x30), ("*", 0x30),
+            ("backslash", 0x31),
+            ("hash", 0x32), ("#", 0x32), ("'", 0x32),
+            ("oe", 0x33), ("o-umlaut", 0x33), ("ö", 0x33),
+            ("ae", 0x34), ("a-umlaut", 0x34), ("ä", 0x34),
+            ("caret", 0x35), ("circumflex", 0x35), ("^", 0x35), ("°", 0x35),
+            ("comma", 0x36), (",", 0x36), (";", 0x36),
+            ("period", 0x37), ("dot", 0x37), (".", 0x37), (":", 0x37),
+            ("minus", 0x38), ("-", 0x38), ("_", 0x38),
+            ("caps-lock", 0x39), ("capslock", 0x39),
+            ("print-screen", 0x46), ("scroll-lock", 0x47), ("pause", 0x48),
+            ("insert", 0x49), ("home", 0x4A), ("page-up", 0x4B), ("delete", 0x4C),
+            ("end", 0x4D), ("page-down", 0x4E),
+            ("right", 0x4F), ("left", 0x50), ("down", 0x51), ("up", 0x52),
+            ("num-lock", 0x53), ("num-divide", 0x54), ("num-multiply", 0x55), ("num-minus", 0x56),
+            ("num-plus", 0x57), ("num-enter", 0x58), ("num0", 0x62), ("num-decimal", 0x63),
+            ("less", 0x64), ("angle", 0x64), ("<", 0x64), (">", 0x64), ("|", 0x64),
+            ("menu", 0x65), ("apps", 0x65),
+            ("lctrl", 0xE0), ("ctrl", 0xE0), ("control", 0xE0), ("lshift", 0xE1), ("shift", 0xE1),
+            ("lalt", 0xE2), ("alt", 0xE2), ("option", 0xE2), ("lcmd", 0xE3), ("cmd", 0xE3), ("command", 0xE3),
+            ("rctrl", 0xE4), ("rshift", 0xE5), ("ralt", 0xE6), ("alt-gr", 0xE6), ("altgr", 0xE6), ("rcmd", 0xE7),
+        ]
+        for (n, u) in named { m[n] = u }
+        for f in 1...12 { m["f\(f)"] = 0x39 + f }
+        for f in 13...24 { m["f\(f)"] = 0x68 + (f - 13) }
+        for d in 1...9 { m["num\(d)"] = 0x58 + d }
+        return m
+    }()
+
+    /// Windows keys by name -> virtual-key code.
+    static let windows: [String: Int32] = {
+        var m: [String: Int32] = [:]
+        let named: [(String, Int32)] = [
+            ("escape", 0x1B), ("esc", 0x1B), ("tab", 0x09), ("enter", 0x0D), ("return", 0x0D),
+            ("space", 0x20), ("backspace", 0x08), ("delete", 0x2E), ("insert", 0x2D),
+            ("home", 0x24), ("end", 0x23), ("page-up", 0x21), ("page-down", 0x22),
+            ("up", 0x26), ("down", 0x28), ("left", 0x25), ("right", 0x27),
+            ("shift", 0xA0), ("lshift", 0xA0), ("rshift", 0xA1),
+            ("ctrl", 0xA2), ("control", 0xA2), ("lctrl", 0xA2), ("rctrl", 0xA3),
+            ("alt", 0xA4), ("lalt", 0xA4), ("ralt", 0xA5), ("alt-gr", 0xA5),
+            ("win", 0x5B), ("lwin", 0x5B), ("rwin", 0x5C), ("apps", 0x5D), ("menu", 0x5D),
+            ("caps-lock", 0x14), ("capslock", 0x14), ("num-lock", 0x90), ("scroll-lock", 0x91),
+            ("pause", 0x13), ("print-screen", 0x2C),
+        ]
+        for (n, v) in named { m[n] = v }
+        for f in 1...24 { m["f\(f)"] = Int32(0x6F + f) }
+        for (i, c) in "abcdefghijklmnopqrstuvwxyz".enumerated() { m[String(c)] = Int32(0x41 + i) }
+        for d in 0...9 { m[String(d)] = Int32(0x30 + d); m["num\(d)"] = Int32(0x60 + d) }
+        return m
+    }()
+
+    /// `hid:0x35` / `hid:53` / a label -> HID usage.
+    static func physicalUsage(_ raw: String) -> Int? {
+        let name = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if name.hasPrefix("hid:") { return number(String(name.dropFirst(4))).flatMap { (0...0xFF).contains($0) ? $0 : nil } }
+        return physical[name]
+    }
+
+    static func number(_ s: String) -> Int? {
+        let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        return t.hasPrefix("0x") ? Int(t.dropFirst(2), radix: 16) : Int(t)
+    }
+
+    /// The label a log line names a usage by (the first alias in `physical`'s
+    /// order of preference), else hid:0x...
+    static func label(_ usage: Int) -> String {
+        let preferred = ["caret", "acute", "sharp-s", "plus", "hash", "less", "ue", "oe", "ae", "minus",
+                         "comma", "period", "escape", "enter", "tab", "space", "backspace", "caps-lock",
+                         "lctrl", "lshift", "lalt", "lcmd", "rctrl", "rshift", "ralt", "rcmd", "menu",
+                         "insert", "delete", "home", "end", "page-up", "page-down", "up", "down", "left", "right"]
+        if let n = preferred.first(where: { physical[$0] == usage }) { return n }
+        if let n = physical.filter({ $0.value == usage && $0.key.count <= 4 && $0.key.allSatisfy({ $0.isLetter || $0.isNumber }) })
+            .keys.sorted().first { return n }
+        return String(format: "hid:0x%02lx", usage)
+    }
+
+    /// The scan code a scan-code reader sees for `vk` (set 1, E0 = extended),
+    /// for the [keymap] log only; nil where it is not listed here.
+    static func scanCode(_ vk: Int32) -> Int? {
+        switch vk {
+        case 0x1B: return 0x01
+        case 0x31...0x39: return Int(vk - 0x31) + 0x02
+        case 0x30: return 0x0B
+        case 0x08: return 0x0E
+        case 0x09: return 0x0F
+        case 0x0D: return 0x1C
+        case 0x20: return 0x39
+        case 0x14: return 0x3A
+        case 0x70...0x79: return Int(vk - 0x70) + 0x3B   // F1-F10
+        case 0x7A: return 0x57                          // F11
+        case 0x7B: return 0x58                          // F12
+        case 0xA0: return 0x2A
+        case 0xA1: return 0x36
+        case 0xA2: return 0x1D
+        case 0xA3: return 0xE01D
+        case 0xA4: return 0x38
+        case 0xA5: return 0xE038
+        case 0x26: return 0xE048
+        case 0x28: return 0xE050
+        case 0x25: return 0xE04B
+        case 0x27: return 0xE04D
+        case 0x2D: return 0xE052
+        case 0x2E: return 0xE053
+        case 0x24: return 0xE047
+        case 0x23: return 0xE04F
+        case 0x21: return 0xE049
+        case 0x22: return 0xE051
+        case 0x41...0x5A:
+            let row: [Int] = [0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+                              0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C]
+            return row[Int(vk - 0x41)]
+        default: return nil
+        }
+    }
+
+    /// A Windows key's name for the log.
+    static func windowsLabel(_ vk: Int32) -> String {
+        let preferred = ["escape", "tab", "enter", "space", "backspace", "delete", "insert", "home", "end",
+                         "page-up", "page-down", "up", "down", "left", "right", "lshift", "rshift", "lctrl",
+                         "rctrl", "lalt", "ralt", "lwin", "rwin", "apps", "caps-lock", "num-lock", "scroll-lock",
+                         "pause", "print-screen"]
+        if let n = preferred.first(where: { windows[$0] == vk }) { return n }
+        if (0x70...0x87).contains(vk) { return "f\(vk - 0x6F)" }
+        if (0x41...0x5A).contains(vk) || (0x30...0x39).contains(vk) { return String(UnicodeScalar(UInt8(vk))).lowercased() }
+        if (0x60...0x69).contains(vk) { return "num\(vk - 0x60)" }
+        return String(format: "vk:0x%02x", vk)
+    }
+}
+
+/// madeira.cfg's keymap lines (global and the game's), resolved to HID usages.
+struct KeymapTable: Equatable {
+    enum Target: Equatable { case vk(Int32), nothing }
+    var plain: [Int: Target] = [:]
+    var fn: [Int: Target] = [:]
+    var fnToggle: Int?
+    var fnHold = false
+    var isoSwap = false
+    var logAll = false
+    /// `keymap = off` turned everything off (and where).
+    var off: String?
+    /// The active lines with their origin, for the session's [keymap] line.
+    var lines: [String] = []
+    /// Lines that name no key or no target.
+    var problems: [String] = []
+
+    var isEmpty: Bool { plain.isEmpty && fn.isEmpty && fnToggle == nil && !isoSwap }
+
+    /// The layer used with fn-toggle when neither file has any fn.* line.
+    static let defaultFnLayer: [(String, String)] = [
+        ("1", "f1"), ("2", "f2"), ("3", "f3"), ("4", "f4"), ("5", "f5"), ("6", "f6"), ("7", "f7"),
+        ("8", "f8"), ("9", "f9"), ("0", "f10"), ("sharp-s", "f11"), ("plus", "f12"),
+    ]
+
+    static func isOff(_ v: String?) -> Bool { ["off", "0", "false", "no"].contains(v?.lowercased() ?? "") }
+    static func isOn(_ v: String?) -> Bool { ["1", "on", "true", "yes"].contains(v?.lowercased() ?? "") }
+
+    /// A target name -> what the key sends; nil when it names nothing.
+    static func target(_ raw: String) -> Target? {
+        let name = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if name == "none" || name == "nothing" { return .nothing }
+        if let vk = KeymapNames.windows[name] { return .vk(vk) }
+        if name.hasPrefix("vk:"), let n = KeymapNames.number(String(name.dropFirst(3))), (1...0xFE).contains(n) {
+            return .vk(Int32(n))
+        }
+        if let usage = KeymapNames.physicalUsage(name), let vk = HardwareKeyMap.vk(forHIDUsage: usage) { return .vk(vk) }
+        return nil
+    }
+
+    static func describe(_ t: Target) -> String {
+        switch t {
+        case .nothing: return "none"
+        case .vk(let vk): return KeymapNames.windowsLabel(vk)
+        }
+    }
+
+    /// `global` is madeira.cfg, `game` the running game's own lines; a game's
+    /// line wins for its key (and for each setting).
+    static func build(global: [String: String], game: [String: String]) -> KeymapTable {
+        var t = KeymapTable()
+        func setting(_ k: String) -> (value: String, origin: String)? {
+            if let v = game[k], !v.isEmpty { return (v, "game") }
+            if let v = global[k], !v.isEmpty { return (v, "global") }
+            return nil
+        }
+        if let s = setting("keymap"), isOff(s.value) {
+            t.off = s.origin
+            return t
+        }
+        var plain: [Int: (Target?, String, String)] = [:]   // usage -> (target, line, origin); nil target = off
+        var fn: [Int: (Target?, String, String)] = [:]
+        var anyFnLine = false
+        for (origin, pairs) in [("global", global), ("game", game)] {
+            for (k, v) in pairs.sorted(by: { $0.key < $1.key }) {
+                let lower = k.lowercased()
+                let isFn = lower.hasPrefix("fn.")
+                guard isFn || lower.hasPrefix("key.") else { continue }
+                if isFn { anyFnLine = true }
+                let name = String(k.dropFirst(isFn ? 3 : 4))
+                guard let usage = KeymapNames.physicalUsage(name) else {
+                    t.problems.append("\(k) (\(origin)): no key named \"\(name)\"")
+                    continue
+                }
+                let value = v.trimmingCharacters(in: .whitespaces)
+                let entry: (Target?, String, String)
+                if isOff(value) || value.lowercased() == "default" { entry = (nil, "\(k)=\(value)", origin) }
+                else if let target = target(value) { entry = (target, "\(k)=\(value)", origin) }
+                else {
+                    t.problems.append("\(k)=\(v) (\(origin)): no Windows key named \"\(value)\"")
+                    continue
+                }
+                if isFn { fn[usage] = entry } else { plain[usage] = entry }
+            }
+        }
+        for (usage, e) in plain { if let target = e.0 { t.plain[usage] = target } }
+        for (usage, e) in fn { if let target = e.0 { t.fn[usage] = target } }
+        t.lines = (plain.values.map { "\($0.1) (\($0.2))" } + fn.values.map { "\($0.1) (\($0.2))" }).sorted()
+        if let s = setting("fn-toggle"), !isOff(s.value) {
+            if let usage = KeymapNames.physicalUsage(s.value) {
+                t.fnToggle = usage
+                t.lines.append("fn-toggle=\(s.value) (\(s.origin))")
+                if !anyFnLine {
+                    for (k, v) in defaultFnLayer {
+                        if let u = KeymapNames.physicalUsage(k), let target = target(v) { t.fn[u] = target }
+                    }
+                    t.lines.append("fn layer: 1-0=f1-f10 sharp-s=f11 plus=f12 (default, no fn.* line)")
+                }
+            } else {
+                t.problems.append("fn-toggle=\(s.value) (\(s.origin)): no key named \"\(s.value)\"")
+            }
+        }
+        if let s = setting("fn-mode") {
+            t.fnHold = s.value.lowercased() == "hold"
+            t.lines.append("fn-mode=\(t.fnHold ? "hold" : "toggle") (\(s.origin))")
+        }
+        if let s = setting("keymap-iso-swap"), isOn(s.value) {
+            t.isoSwap = true
+            t.lines.append("keymap-iso-swap=1 (\(s.origin))")
+        }
+        if let s = setting("keymap-log"), s.value.lowercased() == "all" {
+            t.logAll = true
+            t.lines.append("keymap-log=all (\(s.origin))")
+        }
+        return t
+    }
+}
+
+/// The keymap applied to key transitions: what went down is what comes up.
+struct KeymapState {
+    enum Action: Equatable {
+        /// Post this virtual key's transition.
+        case key(Int32)
+        /// Nothing reaches Windows (no Windows key, `none`, a second key still holding it).
+        case nothing
+        /// The Fn layer key: the layer is now on or off; nothing reaches Windows.
+        case fn(Bool)
+    }
+    enum Source: String { case plain = "key", fn, standard = "default" }
+
+    private(set) var fnOn = false
+    /// What each physical key (raw usage) sent when it went down.
+    private var held: [Int: Int32] = [:]
+    private var swallowed: Set<Int> = []
+    private var toggleDown: Set<Int> = []
+
+    func holds(_ usage: Int) -> Bool { held[usage] != nil || swallowed.contains(usage) || toggleDown.contains(usage) }
+
+    static func normalized(_ usage: Int, _ t: KeymapTable) -> Int {
+        guard t.isoSwap else { return usage }
+        return usage == 0x35 ? 0x64 : usage == 0x64 ? 0x35 : usage
+    }
+
+    /// A key went down. `focused`: keyboard input goes to the program (the Fn
+    /// layer key switches the layer only then).
+    mutating func press(_ raw: Int, table t: KeymapTable, focused: Bool) -> (Action, Source) {
+        let usage = Self.normalized(raw, t)
+        if let toggle = t.fnToggle, usage == toggle {
+            toggleDown.insert(raw)
+            guard focused else { return (.nothing, .fn) }
+            fnOn = t.fnHold ? true : !fnOn
+            return (.fn(fnOn), .fn)
+        }
+        let source: Source
+        let target: KeymapTable.Target?
+        if fnOn, let f = t.fn[usage] { target = f; source = .fn }
+        else if let p = t.plain[usage] { target = p; source = .plain }
+        else { target = HardwareKeyMap.vk(forHIDUsage: usage).map { KeymapTable.Target.vk($0) }; source = .standard }
+        switch target {
+        case .vk(let vk)?:
+            held[raw] = vk
+            return (.key(vk), source)
+        default:
+            swallowed.insert(raw)
+            return (.nothing, source)
+        }
+    }
+
+    /// A key came up: release what it sent.
+    mutating func release(_ raw: Int, table t: KeymapTable) -> Action {
+        if toggleDown.remove(raw) != nil {
+            if t.fnHold && fnOn { fnOn = false; return .fn(false) }
+            return .nothing
+        }
+        if swallowed.remove(raw) != nil { return .nothing }
+        if let vk = held.removeValue(forKey: raw) {
+            return held.values.contains(vk) ? .nothing : .key(vk)
+        }
+        // Went down before the keymap was in force.
+        return HardwareKeyMap.vk(forHIDUsage: raw).map { Action.key($0) } ?? .nothing
+    }
+
+    /// The keyboard went away: the layer is off and nothing is held.
+    mutating func reset() { fnOn = false; held.removeAll(); swallowed.removeAll(); toggleDown.removeAll() }
+
+    /// The layer goes off; held keys still release what they sent.
+    mutating func fnOff() { fnOn = false }
+}
+
 // MARK: - Device glue
+
+/// Whether the keymap's Fn layer is on, for the "Fn" badge over a session
+/// (LibraryHUD). Main thread.
+final class KeymapIndicator: ObservableObject {
+    static let shared = KeymapIndicator()
+    @Published private(set) var fnOn = false
+    func set(_ on: Bool) {
+        guard on != fnOn else { return }
+        fnOn = on
+        fputs("[keymap] fn layer \(on ? "on" : "off")\n", stderr)
+    }
+}
 
 final class HardwareInput: ObservableObject {
     static let shared = HardwareInput()
@@ -792,6 +1167,12 @@ final class HardwareInput: ObservableObject {
 
     private var keys = FocusGate<Int32>()
     private var keysPosted = HeldEdges<Int32>()
+    /// The keymap (KeymapTable): read again when madeira.cfg or the game's own
+    /// lines change, and what each physical key sent (KeymapState).
+    private var keymap = KeymapTable()
+    private var keymapStamp = ""
+    private var keymapState = KeymapState()
+    private var keymapLines = 0
     // Defer Command until its partner is known: Command-V must not open the
     // guest Start menu. A Command tap or another chord still reaches Windows.
     private var deferredCommands: Set<Int32> = []
@@ -1149,6 +1530,8 @@ final class HardwareInput: ObservableObject {
         // A key held while the keyboard's battery dies never sends its up.
         keys.reset()
         syncKeys()
+        keymapState.reset()
+        KeymapIndicator.shared.set(false)
         keyboardConnected = GCKeyboard.coalesced?.keyboardInput != nil
         log("keyboard disconnected (coalesced still present=\(keyboardConnected))")
         refreshFocus("keyboard disconnected")
@@ -1156,11 +1539,39 @@ final class HardwareInput: ObservableObject {
 
     private func key(_ code: GCKeyCode, _ pressed: Bool) {
         tickKeys += 1
-        guard let vk = HardwareKeyMap.vk(forHIDUsage: code.rawValue) else {
-            // An unmapped key is a key the program did not receive; the usage
-            // number names it exactly.
-            if pressed { log("unmapped HID usage 0x\(String(code.rawValue, radix: 16))") }
-            return
+        let usage = code.rawValue
+        let table = currentKeymap()
+        let vk: Int32
+        if !table.isEmpty || keymapState.holds(usage) {
+            // The keymap decides what this key sends (KeymapTable). The Fn layer
+            // key switches the layer only while the program has keyboard focus.
+            refreshFocus("key")
+            let action: KeymapState.Action
+            if pressed {
+                let (a, source) = keymapState.press(usage, table: table, focused: keyboardFocused)
+                action = a
+                logKeymapPress(usage, action: a, source: source, table: table)
+                if a == .nothing && source == .standard { log("unmapped HID usage 0x\(String(usage, radix: 16))") }
+            } else {
+                action = keymapState.release(usage, table: table)
+            }
+            switch action {
+            case .fn(let on):
+                KeymapIndicator.shared.set(on)
+                return
+            case .nothing:
+                return
+            case .key(let target):
+                vk = target
+            }
+        } else {
+            guard let plain = HardwareKeyMap.vk(forHIDUsage: usage) else {
+                // An unmapped key is a key the program did not receive; the usage
+                // number names it exactly.
+                if pressed { log("unmapped HID usage 0x\(String(usage, radix: 16))") }
+                return
+            }
+            vk = plain
         }
         refreshFocus("key")
         let isCommand = vk == 0x5B || vk == 0x5C
@@ -1209,6 +1620,83 @@ final class HardwareInput: ObservableObject {
         let edges = keysPosted.update(keys.wanted(focused: keyboardFocused).subtracting(deferredCommands))
         for vk in edges.up { winios_post_key(vk, 0) }
         for vk in edges.down { winios_post_key(vk, 1) }
+    }
+
+    // MARK: - keymap
+
+    /// madeira.cfg and the running game's own lines (MADEIRA_CFG_GAME), by
+    /// modification time and size: two stat calls per key transition.
+    private static func keymapFilesStamp() -> String {
+        func stamp(_ path: String?) -> String {
+            guard let path, !path.isEmpty else { return "-" }
+            var info = stat()
+            guard stat(path, &info) == 0 else { return "-" }
+            return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec).\(info.st_size)"
+        }
+        let game = MadeiraConfig.gamePath
+        return "\(stamp(MadeiraConfig.url?.path))|\(game ?? "")|\(stamp(game))"
+    }
+
+    /// The keymap from both files; any thread.
+    static func loadKeymap() -> KeymapTable {
+        KeymapTable.build(global: MadeiraConfig.all(), game: MadeiraConfig.gamePairs())
+    }
+
+    private func currentKeymap() -> KeymapTable {
+        let stamp = Self.keymapFilesStamp()
+        guard stamp != keymapStamp else { return keymap }
+        keymapStamp = stamp
+        let table = Self.loadKeymap()
+        if table != keymap {
+            keymap = table
+            if table.fnToggle == nil && keymapState.fnOn {
+                keymapState.fnOff()
+                KeymapIndicator.shared.set(false)
+            }
+        }
+        return keymap
+    }
+
+    /// `[keymap] press` lines: remapped keys, the Fn layer key and the two keys an
+    /// Apple ISO keyboard may report swapped (0x35, 0x64); every key only with
+    /// keymap-log = all, because a password typed in game would be logged too.
+    /// At most 64 lines a session (512 with keymap-log = all).
+    private func logKeymapPress(_ usage: Int, action: KeymapState.Action, source: KeymapState.Source, table: KeymapTable) {
+        let isoCandidate = usage == 0x35 || usage == 0x64
+        guard table.logAll || source != .standard || isoCandidate, keymapLines < (table.logAll ? 512 : 64) else { return }
+        keymapLines += 1
+        let normalized = KeymapState.normalized(usage, table)
+        var line = String(format: "[keymap] press hid=0x%02lx", usage)
+        if normalized != usage { line += String(format: " (as 0x%02lx, keymap-iso-swap)", normalized) }
+        line += " name=\(KeymapNames.label(normalized)) -> "
+        switch action {
+        case .fn(let on): line += "fn layer \(on ? "on" : "off")"
+        case .nothing: line += source == .fn && !keyboardFocused ? "nothing (no keyboard focus)" : "none"
+        case .key(let vk):
+            line += source == .standard ? "\(KeymapNames.windowsLabel(vk)) (own key)" : KeymapNames.windowsLabel(vk)
+            if let sc = KeymapNames.scanCode(vk) { line += String(format: sc > 0xFF ? " (sc 0x%04lx)" : " (sc 0x%02lx)", sc) }
+            if source == .fn { line += " [fn layer]" }
+        }
+        fputs(line + "\n", stderr)
+    }
+
+    /// The launch applied this session's config (ContentView's launch worker):
+    /// the keymap in force goes into the log, as [game-cfg] and [madeira-env]
+    /// lines do, and the Fn layer starts off.
+    static func keymapSessionStarted() {
+        let t = loadKeymap()
+        if let origin = t.off {
+            LogStore.shared.log("[keymap] keymap=off (\(origin)): every key sends its own Windows key")
+        } else if !t.isEmpty {
+            LogStore.shared.log("[keymap] active: " + t.lines.joined(separator: ", "))
+        }
+        for p in t.problems { LogStore.shared.log("[keymap] ignored: \(p)") }
+        DispatchQueue.main.async {
+            let me = HardwareInput.shared
+            me.keymapLines = 0
+            if me.keymapState.fnOn { me.keymapState.fnOff() }
+            KeymapIndicator.shared.set(false)
+        }
     }
 
     /// Read only in response to an explicit paste gesture, never on a timer.

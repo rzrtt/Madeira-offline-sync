@@ -358,6 +358,14 @@ struct LibraryEntry: Codable, Identifiable {
     /// is served with a real 16 GB part (ntdll's ios_oversize_reserve), passed on
     /// as this game's `oversize-reserve` line; nil = off, such a reservation fails.
     var largeReservations: Bool?
+    /// A console game (Emulators/, docs/emulators/README.md): its console ("nds",
+    /// "3ds", "switch"; ConsoleSystem) and its game file relative to Documents
+    /// ("consoles/nds/games/Game.nds"). nil for a Windows program.
+    var consoleSystem: String?
+    var consoleGame: String?
+    /// The on-screen layouts the player edited for this console game, by orientation
+    /// ("portrait", "landscape"); nil: the built-in ones (ConsoleControls).
+    var consoleControls: [String: [TouchControl]]?
 
     /// What MadeiraConfig.applyGame writes for this game: the lines its pickers
     /// stand for, then its own config, which wins where both set a key.
@@ -998,7 +1006,15 @@ final class LibraryModel: ObservableObject {
     @Published var current: UUID?
     @Published var activeEntry: LibraryEntry?
     @Published var menu = false
-    @Published var performance = false
+    /// The performance overlay (LibraryMetrics), a per-game switch: begin() takes the
+    /// entry's, the in-game menu changes it. Both are logged as [perf-overlay] lines.
+    @Published var performance = false {
+        didSet {
+            if oldValue != performance, current != nil, !launching {
+                LogStore.shared.log("[perf-overlay] switched \(performance ? "on" : "off") in the in-game menu")
+            }
+        }
+    }
     @Published var liveLogs = false
     @Published var fpsMode = 1
     /// The session's controller mode (LibraryEntry.controllerMode): "keys" or nil.
@@ -1102,6 +1118,9 @@ final class LibraryModel: ObservableObject {
                 let doc = try JSONDecoder().decode(Document.self, from: Data(contentsOf: file))
                 guard doc.version == 1 else { throw LibraryError.message("This library uses a newer format.") }
                 entries = doc.entries
+                let withArguments = entries.filter { !$0.arguments.isEmpty }
+                LogStore.shared.log("[library-args] loaded \(entries.count) entries; with launch arguments: "
+                                    + (withArguments.isEmpty ? "none" : withArguments.map { "\($0.title) '\($0.arguments.prefix(200))'" }.joined(separator: ", ")))
             } catch {
                 readOnly = true
                 self.error = "Library could not be opened. The original file was preserved. " + error.localizedDescription
@@ -1109,6 +1128,8 @@ final class LibraryModel: ObservableObject {
         }
         resetPhoneResolution()
         applyRecommendations()
+        // The folders of the linked console cores (Emulators/); nothing without a core.
+        ConsoleSystem.prepareFolders()
     }
 
     /// madeira-bcd: games already in the library get Madeira's recommended settings
@@ -1118,7 +1139,8 @@ final class LibraryModel: ObservableObject {
         guard !readOnly else { return }
         var next = entries
         var changed = false
-        for i in next.indices {
+        // Not for console games: the recommendations are Windows settings.
+        for i in next.indices where next[i].consoleSystem == nil {
             if GameRecommendations.prepare(&next[i]) { changed = true }
         }
         if changed { persist(next) }
@@ -1152,14 +1174,16 @@ final class LibraryModel: ObservableObject {
         LibraryController.shared.configure(enabled: allowed, ownsInput: allowed)
     }
 
-    func save(_ entry: LibraryEntry, metadata: Bool = false) {
+    /// `caller` and `line` name who saved, for the [library-args] lines below.
+    func save(_ entry: LibraryEntry, metadata: Bool = false, caller: String = #fileID, line: Int = #line) {
         guard !readOnly else { error = "The library file could not be read. Preserve or repair it before making changes."; return }
         var next = entries
         var entry = entry
         // madeira-bcd: a game seen for the first time gets Madeira's recommended settings
         // (GameRecommendationsApply.swift): a finished Steam download, a new or saved entry.
         let isNew = !next.contains { $0.id == entry.id || (entry.steamAppID != nil && $0.steamAppID == entry.steamAppID) }
-        GameRecommendations.prepare(&entry, new: isNew)
+        // Not for a console game: the recommendations are Windows settings.
+        if entry.consoleSystem == nil { GameRecommendations.prepare(&entry, new: isNew) }
         // A Steam game has one entry: a details page opened before its card first saved
         // one (refreshSteamMetadata) updates that entry.
         if let i = next.firstIndex(where: { $0.id == entry.id }) ??
@@ -1175,8 +1199,15 @@ final class LibraryModel: ObservableObject {
                 entry.metadataChecked = next[i].metadataChecked
                 entry.metadataRevision = next[i].metadataRevision
             }
+            // Diagnostics: a game's launch arguments went missing after starts; every change is logged with who made it.
+            if next[i].arguments != entry.arguments {
+                LogStore.shared.log("[library-args] \(entry.title): '\(next[i].arguments.prefix(200))' -> '\(entry.arguments.prefix(200))' from \(caller):\(line)")
+            }
             next[i] = entry
-        } else { next.append(entry) }
+        } else {
+            LogStore.shared.log("[library-args] \(entry.title): new entry, arguments '\(entry.arguments.prefix(200))' from \(caller):\(line)")
+            next.append(entry)
+        }
         persist(next, metadata: metadata ? [entry.id] : nil)
     }
     func remove(_ id: UUID) {
@@ -1376,6 +1407,9 @@ final class LibraryModel: ObservableObject {
     @discardableResult
     private func persist(_ next: [LibraryEntry], wait: Bool = false, metadata: Set<UUID>? = nil) -> Bool {
         guard !readOnly else { return false }
+        for gone in entries where !gone.arguments.isEmpty && !next.contains(where: { $0.id == gone.id }) {
+            LogStore.shared.log("[library-args] \(gone.title): entry with arguments '\(gone.arguments.prefix(200))' removed")
+        }
         // The background writer and the change log belong to the new grid; with it off, the library is written as it always was.
         if !LibraryGridArm.enabled {
             LibraryFileWriter.drain()   // a snapshot queued while the setting was on lands before this one
@@ -1718,6 +1752,11 @@ final class LibraryModel: ObservableObject {
         MainActor.assumeIsolated { InteractionFrameRate.shared.end() }   // a game owns the panel's rate (ProMotionIntent)
         if LibraryGridArm.enabled { NotificationCenter.default.post(name: LibraryGridArm.releaseMemory, object: nil) }
         activeEntry = entry; current = entry.id; menu = false; performance = entry.performance; liveLogs = entry.liveLogs
+        // The overlay is its own window above the game (ControlsWindow), whatever size the
+        // game's Wine windows have; whether it shows is this per-game switch.
+        LogStore.shared.log("[perf-overlay] performance=\(performance ? 1 : 0) fields=\(overlayFields.joined(separator: ","))"
+            + (remember ? (performance ? "" : " (off for this game: in-game menu > Performance overlay)")
+                        : " (Madeira Dock start without a library entry: not saved)"))
         LogStore.shared.setDisplayActive(entry.liveLogs)
         fpsMode = entry.fpsMode; sessionMessage = "Starting…"
         opacity = min(max(entry.controlOpacity ?? 0.7, 0.15), 1)
@@ -1758,6 +1797,8 @@ final class LibraryModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
     }
     private func poll() {
+        // A console game (Emulators/ConsoleSession.swift): none of the Wine checks below apply.
+        if activeEntry?.consoleSystem != nil { pollConsole(); return }
         let dockStart = DockStartScreen.shared
         if dockStart.active {
             // A Dock start: the desktop's own frames (explorer, the host's console window)
@@ -1810,6 +1851,33 @@ final class LibraryModel: ObservableObject {
             laidOutAfterFirstPresent = true
             MetalBackedView.refreshDisplayMode(reason: "first-present")
         }
+    }
+    /// A console session, every 0.5 s: its picture ends the starting screen, a Quit
+    /// it ignores offers the force close, and ConsoleSession.poll ends it once its
+    /// core returned.
+    private func pollConsole() {
+        guard let session = ConsoleSession.current else {
+            // Still opening: the pool and the core's create() run off the main thread.
+            if launching && !launchSlow && Date().timeIntervalSince(launchStarted) > 30 { launchSlow = true }
+            return
+        }
+        if launching {
+            if session.showing { showGameView(reason: "console") }
+            else if !launchSlow && Date().timeIntervalSince(launchStarted) > 30 { launchSlow = true }
+        } else if sessionMessage == "Starting…" { sessionMessage = "" }
+        if current != nil, !forceCloseOffered, let asked = session.stopAge, asked > Self.forceCloseAfter {
+            forceCloseOffered = true
+            sessionMessage = L("The game did not close. Open the menu to force-close Madeira.")
+            fputs("[console] still running \(Int(Self.forceCloseAfter)) s after Quit; force close offered\n", stderr)
+        }
+        session.poll()
+    }
+    /// A console session ended (Emulators/ConsoleSession.swift): back to the library,
+    /// with the reason when its core failed.
+    func consoleEnded(error reason: String?) {
+        guard current != nil else { return }
+        finish()
+        if let reason { error = reason }
     }
     /// `reason`: what stopped the launch, when the caller knows (the JIT pool's failure).
     /// `offerJIT`: the launch failed because no debugger is attached, so the alert
@@ -1873,6 +1941,13 @@ final class LibraryModel: ObservableObject {
     }
     func requestQuit() {
         LibraryKeyboard.hide()
+        // A console game: its core stops (ConsoleSession); there is no Windows program to ask.
+        if activeEntry?.consoleSystem != nil {
+            if let session = ConsoleSession.current { session.stop() } else { ConsoleLaunch.cancel() }
+            sessionMessage = L("Closing…")
+            menu = false
+            return
+        }
         quitRequested = true
         if quitRequestedAt == nil { quitRequestedAt = Date() }
         // Ask the application to close (Alt+F4) through the normal input queue,
@@ -2370,7 +2445,7 @@ struct LibraryArtwork: View {
                 Image(uiImage: image).resizable().scaledToFill()
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
             } else if let id = entry.steamID ?? entry.steamAppID {   // a store match, else the Steam game itself
-                AsyncImage(url: backdrop ? SteamCatalog.hero(id) : SteamCatalog.cover(id)) { image in
+                CachedAsyncImage(url: backdrop ? SteamCatalog.hero(id) : SteamCatalog.cover(id)) { image in
                     image.resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
                 } placeholder: { Color.clear }
@@ -2751,10 +2826,9 @@ enum AmbientArtwork {
         return small
     }
 
+    /// Through RemoteArt: the copy kept on disk works offline and is not downloaded again.
     private static func fetch(_ url: URL) async -> UIImage? {
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return UIImage(data: data)
+        await RemoteArt.shared.image(for: url)
     }
 }
 
@@ -2861,6 +2935,7 @@ struct LibraryBadges: View {
     /// read from the program before it ran and were often wrong.
     static func formatTexts(_ entry: LibraryEntry, note: String?) -> [String] {
         var texts: [String] = []
+        if let system = entry.console { texts.append(system.shortName) }   // a console game (Emulators/)
         if entry.isBatch { texts.append("Batch") }   // ml1163
         if let note { texts.append(note) }
         return texts
@@ -3477,7 +3552,14 @@ struct LibraryView: View {
                 }
             } label: { Label("Library options", systemImage: "line.3.horizontal.decrease") }
         }
-        ToolbarItem(placement: .topBarTrailing) { Button { browser = true } label: { Label("Add executable", systemImage: "plus") } }
+        ToolbarItem(placement: .topBarTrailing) {
+            // With a console core linked (Emulators/), + also adds that console's games.
+            if ConsoleSystem.linkedSystems.isEmpty {
+                Button { browser = true } label: { Label("Add executable", systemImage: "plus") }
+            } else {
+                ConsoleAddMenu { browser = true }
+            }
+        }
     }
     @ToolbarContentBuilder private var settingsToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -3866,16 +3948,28 @@ private struct LibrarySheets: ViewModifier {
                     model.save(entry); browser = false; selected = model.entries.first { $0.id == entry.id } ?? entry
                 } }
             }
+            // A console's games (Emulators/ConsoleLibrary.swift), when a core is linked.
+            .modifier(ConsoleAddSheet(model: model, selected: $selected))
             .sheet(item: $selected) { entry in
-                // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
-                LibraryDetail(entry: entry, play: { profile in
-                    play(profile)
-                    // Not while Play is still enabling JIT: the session's start, an error, or
-                    // JIT setup closes the page then.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-                        if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
-                    }
-                })
+                if entry.consoleSystem != nil {
+                    // A console game's own page; Play closes it as below.
+                    ConsoleGameDetail(entry: entry, play: { profile in
+                        play(profile)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                            if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
+                        }
+                    })
+                } else {
+                    // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
+                    LibraryDetail(entry: entry, play: { profile in
+                        play(profile)
+                        // Not while Play is still enabling JIT: the session's start, an error, or
+                        // JIT setup closes the page then.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                            if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
+                        }
+                    })
+                }
             }
             .onChange(of: model.current) { _, current in if current != nil { selected = nil } }
             .onChange(of: model.error) { _, error in if error != nil { selected = nil } }
@@ -4597,6 +4691,8 @@ struct LibraryDetail: View {
                 migrateEntryOptions()
                 prepareRecommendation()
                 reloadBCD()
+                LogStore.shared.log("[library-args] details \(entry.title): '\(entry.arguments.prefix(200))'"
+                                    + (model.entries.contains(where: { $0.id == entry.id }) ? "" : " (not saved yet)"))
             }
         }
         .sheet(isPresented: $shareSetup) { GameSetupShareSheet(entry: entry) }
@@ -5570,7 +5666,19 @@ struct LibraryFloatingItem: View {
             }
         })
         .position(center)
-        .onAppear { record(rect) }.onChange(of: rect) { _, value in record(value) }
+        .onAppear {
+            record(rect)
+            // [perf-overlay]: where the overlay landed, once it has measured itself.
+            guard !isMenu else { return }
+            let view = viewport
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                let r = LibraryModel.shared.performanceRect
+                guard r != .zero else { return }
+                LogStore.shared.log(String(format: "[perf-overlay] shown at (%.0f,%.0f %.0fx%.0f pt) in a %.0fx%.0f pt view",
+                                           r.minX, r.minY, r.width, r.height, view.width, view.height))
+            }
+        }
+        .onChange(of: rect) { _, value in record(value) }
         .onDisappear { record(.zero) }
         .task(id: touched) {
             guard isMenu else { return }
@@ -5595,6 +5703,8 @@ struct LibraryHUD: View {
     }
     @ObservedObject private var model = LibraryModel.shared
     @ObservedObject private var controls = TouchControlsModel.shared
+    /// The keymap's Fn layer (HardwareInput.swift): a small badge while it is on.
+    @ObservedObject private var keymap = KeymapIndicator.shared
     @AppStorage(TouchControlStyle.key) private var controlStyle = "glass"
     /// A Madeira Dock start: its status, failure and Show desktop (DockStartScreen).
     @ObservedObject private var dockStart = DockStartScreen.shared
@@ -5641,12 +5751,23 @@ struct LibraryHUD: View {
                     launchView(entry, geometry: geo).opacity(curtain.hidesStartingScreen ? 0 : 1)
                 }
                 if !model.startingScreen && model.performance { LibraryFloatingItem(isMenu: false, viewport: geo.size, insets: geo.safeAreaInsets) }
+                if keymap.fnOn && !model.startingScreen {
+                    Text(verbatim: "Fn").font(.system(size: 13, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+                        .padding(.top, Self.topInset(geo) + 8).padding(.leading, geo.safeAreaInsets.leading + 12)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel(Text(verbatim: "Fn layer on"))
+                }
                 if model.liveLogs && !model.startingScreen { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, Self.topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
                 if !model.sessionMessage.isEmpty && !model.startingScreen { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
                 if !model.startingScreen { LibraryFloatingItem(isMenu: true, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.menu {
                     Color.black.opacity(SessionMenuBackground.blur ? 0.3 : 0.5).ignoresSafeArea().onTapGesture { model.menu = false }.transition(.opacity)
-                    (bindsPage ? AnyView(bindsMenu) : assistPage ? AnyView(assistMenu) : AnyView(menu))
+                    // A console game has its own menu (Emulators/ConsoleLibrary.swift).
+                    (model.activeEntry?.consoleSystem != nil ? AnyView(ConsoleSessionMenu())
+                     : bindsPage ? AnyView(bindsMenu) : assistPage ? AnyView(assistMenu) : AnyView(menu))
                         .frame(width: min(460, geo.size.width - 32), height: min(650, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom - 24))
                         .modifier(SessionMenuBackground())
                         .clipShape(RoundedRectangle(cornerRadius: 28))
@@ -6801,8 +6922,8 @@ private struct LaunchFloodShape: Shape {
     private func fetch(_ url: URL?, into keyPath: ReferenceWritableKeyPath<LaunchCurtain, UIImage?>, appID: Int) {
         guard let url else { return }
         Task { [weak self] in
-            guard let fetched = try? await URLSession.shared.data(from: url), let img = UIImage(data: fetched.0),
-                  let self, self.imageAppID == appID else { return }
+            // Through RemoteArt: the copy kept on disk works offline and is not downloaded again.
+            guard let img = await RemoteArt.shared.image(for: url), let self, self.imageAppID == appID else { return }
             self[keyPath: keyPath] = img
             if keyPath == \LaunchCurtain.heroImage, let hv = self.heroView, hv.image == nil { hv.image = img }
         }

@@ -317,3 +317,24 @@ build to `app/Madeira/legal/LICENSE-MoltenVK.txt`. The integration and Wine Unix
 adapters retain their LGPL-2.1-or-later source notices. No third-party runtime
 binary is added to this repository. Build and validation limits are documented
 in `build/vulkan-ios/README.md`.
+
+## Optional console emulator cores
+
+A build may link up to three console emulator cores (`docs/emulators/README.md`).
+Each is linked only when its own build succeeded; its licence texts are then in
+the app's `licenses/<core>/` folder.
+
+- **melonDS** 1.1 (b86390e), GPL-3.0-or-later, Copyright 2016-2025 melonDS team,
+  with teakra (MIT), blip_buf (LGPL-2.1-or-later), FatFs (BSD-style), xxHash
+  (BSD-2-Clause), tiny-AES-c (Unlicense), SHA-1 (public domain) and FreeBIOS
+  (BSD-style). Source: https://github.com/melonDS-emu/melonDS, with
+  `build/melonds-ios/patches/`.
+- **Azahar** 2127.1.1 (5f88522), GPL-3.0 as a whole (its files GPL-2.0-or-later),
+  with the libraries listed in `build/azahar-ios/licenses.txt`. Source:
+  https://github.com/azahar-emu/azahar, with `build/azahar-ios/patches/`.
+- **Eden** (07f40d5c), GPL-3.0-or-later (files from yuzu GPL-2.0-or-later,
+  dynarmic 0BSD), with the libraries its build lists. Source:
+  https://github.com/eden-emulator/mirror, with `build/eden-ios/patches/`.
+
+The Madeira Converter Exception (`LICENSE-EXCEPTION.md`) does not cover these
+cores; see "Licences" in `docs/emulators/melonds.md`.

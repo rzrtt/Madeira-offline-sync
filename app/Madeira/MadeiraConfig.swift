@@ -109,6 +109,21 @@ enum MadeiraConfig {
         return parse(text)[key].flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Every line of the running game's own config (the file MADEIRA_CFG_GAME
+    /// names), or none. For readers whose keys are not fixed names (the keymap's
+    /// key.* and fn.* lines, HardwareInput.swift).
+    static func gamePairs() -> [String: String] {
+        guard let path = gamePath, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [:] }
+        return parse(text)
+    }
+
+    /// The file MADEIRA_CFG_GAME names right now, or nil.
+    static var gamePath: String? {
+        guard let p = getenv("MADEIRA_CFG_GAME") else { return nil }
+        let path = String(cString: p)
+        return path.isEmpty ? nil : path
+    }
+
     /// Makes `text` the running game's lines: written and exported as
     /// MADEIRA_CFG_GAME when it sets anything, otherwise the variable is unset
     /// and the file removed, so a previous game's lines never apply. Returns the

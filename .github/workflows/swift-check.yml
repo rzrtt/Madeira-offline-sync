@@ -1,0 +1,37 @@
+name: Swift check
+
+# Type-checks the app's Swift sources on a Mac in a few minutes. "Build IPA"
+# compiles them only in its last job, after hours of native builds, and a
+# failure there discards that job's caches.
+on:
+  push:
+    branches: ['claude/**']
+    paths:
+      - 'app/Madeira/**'
+      - '.github/workflows/swift-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The settings tools/build/package-ipa.sh builds with: Debug, iOS 18,
+      # Swift 5 and the app's bridging header. Every Swift file under
+      # app/Madeira belongs to the Madeira target.
+      - name: Type-check the app's Swift sources
+        working-directory: app
+        run: |
+          xcodebuild -version
+          find Madeira -name '*.swift' -print0 | xargs -0 xcrun -sdk iphoneos swiftc -typecheck \
+            -target arm64-apple-ios18.0 -swift-version 5 -module-name Madeira \
+            -D DEBUG -Xcc -DDEBUG=1 \
+            -import-objc-header Madeira/Madeira-Bridging-Header.h

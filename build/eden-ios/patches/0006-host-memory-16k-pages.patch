@@ -1,0 +1,55 @@
+Subject: [PATCH] common: no fastmem arena on 16 KiB pages, lazy zero fill
+
+HostMemory maps guest pages one by one, which needs 4 KiB host pages;
+with 16 KiB pages (Apple arm64) Init() now fails cleanly and the private
+fallback buffer is used. On Apple, clearing that buffer to zero remaps
+fresh anonymous pages instead of writing zeros, so a new multi-gigabyte
+heap does not count against the memory limit until the guest uses it.
+
+Offered under Eden's licence (GPL-3.0-or-later).
+---
+diff --git a/src/common/host_memory.cpp b/src/common/host_memory.cpp
+index 9ebab474..5559b409 100644
+--- a/src/common/host_memory.cpp
++++ b/src/common/host_memory.cpp
+@@ -522,7 +522,12 @@ public:
+ 
+     bool Init() {
+         long page_size = sysconf(_SC_PAGESIZE);
+-        ASSERT_MSG(page_size == 0x1000, "page size {:#x} is incompatible with 4K paging", page_size);
++        if (page_size != 0x1000) {
++            // Fastmem maps guest pages one by one. With larger host pages
++            // (16 KiB on Apple arm64) the CPU goes through the page table.
++            LOG_WARNING(HW_Memory, "Host page size {:#x} is incompatible with 4K paging, fastmem disabled", page_size);
++            return false;
++        }
+         // Backing memory initialization
+ #if defined(__sun__) || defined(__HAIKU__) || defined(__NetBSD__) || defined(__DragonFly__)
+         fd = shm_open_anon(O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+@@ -794,6 +799,26 @@ void HostMemory::Protect(size_t virtual_offset, size_t length, MemoryPermission
+ }
+ 
+ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 fill_value) {
++#if defined(__APPLE__)
++    // The fallback buffer is private anonymous memory. Zero-filling it with
++    // memset would commit every page of a new heap at once (gigabytes for big
++    // games) against the app's memory limit; fresh anonymous pages read as
++    // zero and are committed only when the guest touches them.
++    if (fallback_buffer && fill_value == 0) {
++        const uintptr_t page = static_cast<uintptr_t>(getpagesize());
++        u8* const begin = backing_base + physical_offset;
++        u8* const end = begin + length;
++        u8* const inner_begin = reinterpret_cast<u8*>(Common::AlignUp(reinterpret_cast<uintptr_t>(begin), page));
++        u8* const inner_end = reinterpret_cast<u8*>(Common::AlignDown(reinterpret_cast<uintptr_t>(end), page));
++        if (inner_begin < inner_end &&
++            mmap(inner_begin, size_t(inner_end - inner_begin), PROT_READ | PROT_WRITE,
++                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == inner_begin) {
++            std::memset(begin, 0, size_t(inner_begin - begin));
++            std::memset(inner_end, 0, size_t(end - inner_end));
++            return;
++        }
++    }
++#endif
+     std::memset(backing_base + physical_offset, fill_value, length);
+ }
+ 

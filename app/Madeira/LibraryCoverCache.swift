@@ -3,6 +3,7 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 
 import Combine
+import CryptoKit
 import ImageIO
 import SwiftUI
 import UIKit
@@ -12,7 +13,8 @@ import UniformTypeIdentifiers
 // bitmap resident for that game at once (the exact size, else the nearest other size, which the GPU scales) and asks for the
 // exact size, which replaces it in place when it lands (`updates`). Bitmaps are downsampled to the pixel width asked for
 // (ImageIO, off the main thread), held in memory under a byte budget, and the fetched files are kept on disk
-// (Caches/madeira-covers). The candidates are the ones the cards try (SteamGamesRules.artwork; a cover chosen from Files first).
+// (Application Support/madeira-covers, PersistentArtFolder: iOS empties Caches when storage runs low, and the covers are wanted
+// offline). The candidates are the ones the cards try (SteamGamesRules.artwork; a cover chosen from Files first).
 
 @MainActor
 final class LibraryCoverCache {
@@ -62,8 +64,7 @@ final class LibraryCoverCache {
     var paused = false { didSet { if !paused { drainPrefetch() } } }
     private var prefetchQueue: [(Source, Int)] = []
 
-    nonisolated static let folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("madeira-covers", isDirectory: true)
+    nonisolated static let folder: URL = PersistentArtFolder.make("madeira-covers")
 
     nonisolated private static let folderMade: Void = { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }()
 
@@ -627,5 +628,237 @@ extension LibraryCoverCache.Source {
             modificationTimes[leaf] = time
         }
         return (url, "file-\(leaf)-\(Int(time * 1000))")
+    }
+}
+
+// MARK: - Downloaded art that stays
+
+/// A folder in Application Support for downloaded art. iOS empties Caches when storage runs low, and a cleared cover then came
+/// over the network again, or stayed blank offline; Application Support is kept, and the folder is left out of backups. A folder
+/// an older build kept in Caches moves over once: one rename on the same volume, else file by file when both exist.
+enum PersistentArtFolder {
+    static func make(_ name: String) -> URL {
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = support.appendingPathComponent(name, isDirectory: true)
+        let old = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name, isDirectory: true)
+        try? fm.createDirectory(at: support, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: old.path) {
+            if !fm.fileExists(atPath: folder.path) {
+                try? fm.moveItem(at: old, to: folder)
+            } else {
+                for file in (try? fm.contentsOfDirectory(at: old, includingPropertiesForKeys: nil)) ?? [] {
+                    let target = folder.appendingPathComponent(file.lastPathComponent, isDirectory: false)
+                    if !fm.fileExists(atPath: target.path) { try? fm.moveItem(at: file, to: target) }
+                }
+                try? fm.removeItem(at: old)
+            }
+        }
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var marked = folder
+        try? marked.setResourceValues(values)
+        return folder
+    }
+}
+
+/// Store and catalog art outside the library grid: the store sections' covers (GOG, itch.io, Epic Games, EA app), the Steam
+/// list, the start screen, the launch curtain and the original grid's glow. AsyncImage had only URLCache's small HTTP cache in
+/// Caches, so the same art came over the network again and stayed blank offline. A lookup reads memory, then the copy on disk
+/// (Application Support/madeira-art-cache), and only then the network. A fetched image is kept at most `maxPixel` on its long
+/// side, the least recently used removed beyond 400 MB. A 404 is remembered for a week, so an artwork list does not ask for a
+/// missing candidate on every view; a failure without an answer (offline, a time-out) is not remembered.
+final class RemoteArt: @unchecked Sendable {
+    static let shared = RemoteArt()
+
+    static let folder: URL = PersistentArtFolder.make("madeira-art-cache")
+    static let diskCap = 400 * 1024 * 1024
+    static let missFor: TimeInterval = 7 * 24 * 3600
+    /// The long side images are decoded and kept at: a Steam hero (1920 wide) stays sharp on the start screen.
+    static let maxPixel = 1920
+
+    private let memory = NSCache<NSURL, UIImage>()
+    private let lock = NSLock()
+    private var running: [URL: Task<(UIImage, Bool)?, Never>] = [:]
+    private var fetchedSinceTrim = 0
+    private var releaseObserver: NSObjectProtocol?
+
+    private init() {
+        memory.totalCostLimit = 64 * 1024 * 1024
+        // A game start frees the decoded images, as it does the grid's covers; the disk copies stay.
+        releaseObserver = NotificationCenter.default.addObserver(forName: LibraryGridArm.releaseMemory, object: nil, queue: nil) { [weak self] _ in
+            self?.memory.removeAllObjects()
+        }
+        DispatchQueue.global(qos: .utility).async { Self.trimDisk(cap: Self.diskCap) }
+    }
+
+    /// The decoded image held in memory, for a view's first frame.
+    func resident(_ url: URL) -> UIImage? { memory.object(forKey: url as NSURL) }
+
+    /// The image from memory, disk or the network; nil when none of them has it. One load per URL at a time.
+    func image(for url: URL) async -> UIImage? {
+        if let hit = resident(url) { return hit }
+        guard let result = await task(for: url).value else { return nil }
+        let image = result.0
+        memory.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.scale * image.size.height * image.scale) * 4)
+        if result.1, countDownload() { DispatchQueue.global(qos: .utility).async { Self.trimDisk(cap: Self.diskCap) } }
+        return image
+    }
+
+    private func task(for url: URL) -> Task<(UIImage, Bool)?, Never> {
+        lock.lock(); defer { lock.unlock() }
+        if let running = running[url] { return running }
+        let task = Task<(UIImage, Bool)?, Never>.detached(priority: .userInitiated) { [weak self] in
+            let result = await Self.load(url)
+            self?.finished(url)
+            return result
+        }
+        running[url] = task
+        return task
+    }
+
+    private func finished(_ url: URL) {
+        lock.lock(); defer { lock.unlock() }
+        running[url] = nil
+    }
+
+    /// Counts a download: true every 50th, when the folder is trimmed.
+    private func countDownload() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        fetchedSinceTrim += 1
+        guard fetchedSinceTrim >= 50 else { return false }
+        fetchedSinceTrim = 0
+        return true
+    }
+
+    /// Off the caller: the disk copy, else the network (the image then kept on disk). The flag is true for a download.
+    private static func load(_ url: URL) async -> (UIImage, Bool)? {
+        let fm = FileManager.default
+        let file = diskURL(url)
+        if fm.fileExists(atPath: file.path), let image = decode(file) {
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            return (image, false)
+        }
+        let miss = file.deletingPathExtension().appendingPathExtension("404")
+        if let when = (try? fm.attributesOfItem(atPath: miss.path))?[.modificationDate] as? Date,
+           Date().timeIntervalSince(when) < missFor { return nil }
+        guard url.scheme == "https" || url.scheme == "http" else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
+        if status == 404 || status == 410 {
+            _ = fm.createFile(atPath: miss.path, contents: nil)
+            return nil
+        }
+        guard status == 200, data.count < 20_000_000, let (image, kept) = prepare(data) else { return nil }
+        try? kept.write(to: file, options: .atomic)
+        try? fm.removeItem(at: miss)
+        return (image, true)
+    }
+
+    static func diskURL(_ url: URL) -> URL {
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return folder.appendingPathComponent(name + ".img", isDirectory: false)
+    }
+
+    /// The image to show (at most `maxPixel` on its long side, decoded now) and the bytes to keep: the download itself when it
+    /// is no bigger than that, else the smaller image (PNG when it has alpha, JPEG otherwise).
+    private static func prepare(_ data: Data) -> (UIImage, Data)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, let image = thumbnail(source) else { return nil }
+        guard max(width, height) > maxPixel || data.count > 1_500_000 else { return (image, data) }
+        let alpha = properties[kCGImagePropertyHasAlpha] as? Bool ?? false
+        guard let smaller = alpha ? image.pngData() : image.jpegData(compressionQuality: 0.85) else { return (image, data) }
+        return (image, smaller)
+    }
+
+    private static func decode(_ file: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        return thumbnail(source)
+    }
+
+    private static func thumbnail(_ source: CGImageSource) -> UIImage? {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceShouldCacheImmediately: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: maxPixel]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    /// Deletes the least recently used images (a disk hit refreshes the modification time) until the folder is within 80% of
+    /// `cap`, and the 404 records older than a week.
+    static func trimDisk(cap: Int) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else { return }
+        var images: [(url: URL, used: Date, bytes: Int)] = []
+        var total = 0
+        for file in files {
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            let used = values?.contentModificationDate ?? .distantPast
+            if file.pathExtension == "404" {
+                if Date().timeIntervalSince(used) >= missFor { try? fm.removeItem(at: file) }
+                continue
+            }
+            let bytes = values?.fileSize ?? 0
+            images.append((file, used, bytes))
+            total += bytes
+        }
+        guard total > cap else { return }
+        for image in images.sorted(by: { $0.used < $1.used }) where total > cap / 5 * 4 {
+            try? fm.removeItem(at: image.url)
+            total -= image.bytes
+        }
+    }
+}
+
+/// AsyncImage with RemoteArt's copies in memory and on disk, in the two forms the app uses: a phase closure, or content and a
+/// placeholder. An image already in memory shows in the first frame. A load that finds nothing is a `.failure` phase, as with
+/// AsyncImage, so a view's fallbacks (the next candidate, the cover instead of the hero) still run.
+struct CachedAsyncImage<Content: View>: View {
+    private let url: URL?
+    private let content: (AsyncImagePhase) -> Content
+    @State private var phase = AsyncImagePhase.empty
+    @State private var phaseURL: URL?
+
+    init(url: URL?, @ViewBuilder content: @escaping (AsyncImagePhase) -> Content) {
+        self.url = url
+        self.content = content
+    }
+
+    init<I: View, P: View>(url: URL?, @ViewBuilder content: @escaping (Image) -> I,
+                           @ViewBuilder placeholder: @escaping () -> P) where Content == _ConditionalContent<I, P> {
+        self.init(url: url) { phase in
+            if let image = phase.image {
+                content(image)
+            } else {
+                placeholder()
+            }
+        }
+    }
+
+    var body: some View {
+        content(shown).task(id: url) { await load() }
+    }
+
+    /// The loaded phase for this URL, else its image in memory, else empty: a view given another URL never shows the old art.
+    private var shown: AsyncImagePhase {
+        if phaseURL == url { return phase }
+        if let url, let image = RemoteArt.shared.resident(url) { return .success(Image(uiImage: image)) }
+        return .empty
+    }
+
+    @MainActor private func load() async {
+        guard let url else { phase = .empty; phaseURL = nil; return }
+        if phaseURL == url, phase.image != nil { return }
+        let image = await RemoteArt.shared.image(for: url)
+        guard !Task.isCancelled else { return }
+        phase = image.map { .success(Image(uiImage: $0)) } ?? .failure(URLError(.resourceUnavailable))
+        phaseURL = url
     }
 }

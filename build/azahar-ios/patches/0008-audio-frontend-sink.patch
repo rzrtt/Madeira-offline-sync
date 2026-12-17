@@ -1,0 +1,41 @@
+--- a/src/audio_core/sink_details.cpp
++++ b/src/audio_core/sink_details.cpp
+@@ -60,13 +60,25 @@
+                 },
+                 [] { return std::vector<std::string>{"None"}; }},
+ };
++
++// Madeira: the frontend's own sink, see SetFrontendSink.
++SinkDetails frontend_sink{SinkType::Auto, "Frontend", nullptr,
++                          [] { return std::vector<std::string>{"Frontend"}; }};
+ } // Anonymous namespace
+ 
+ std::vector<SinkDetails> ListSinks() {
+     return {sink_details.begin(), sink_details.end()};
+ }
+ 
++void SetFrontendSink(SinkDetails::FactoryFn create_sink) {
++    frontend_sink.create_sink = create_sink;
++}
++
+ const SinkDetails& GetSinkDetails(SinkType sink_type) {
++    if (sink_type == SinkType::Auto && frontend_sink.create_sink) {
++        return frontend_sink;
++    }
++
+     auto iter = std::find_if(
+         sink_details.begin(), sink_details.end(),
+         [sink_type](const auto& sink_detail) { return sink_detail.type == sink_type; });
+--- a/src/audio_core/sink_details.h
++++ b/src/audio_core/sink_details.h
+@@ -45,4 +45,10 @@
+ /// Gets the details of an sink type.
+ const SinkDetails& GetSinkDetails(SinkType input_type);
+ 
++/**
++ * Madeira: makes `create_sink` the sink that SinkType::Auto selects, for a frontend that outputs
++ * audio itself. nullptr restores the normal choice.
++ */
++void SetFrontendSink(SinkDetails::FactoryFn create_sink);
++
+ } // namespace AudioCore

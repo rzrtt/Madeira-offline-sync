@@ -345,6 +345,57 @@ assert(lockAction(locked: true, byUs: true, sinceReport: 3) == .unlock)      // 
 assert(lockAction(locked: true, byUs: true, sinceReport: 3, sinceMotion: 3) == .none)
 assert(lockAction(locked: true, byUs: true, over: false) == .none)           // locked pointers do not hover
 assert(lockAction(locked: true, byUs: false, shown: true) == .none)          // the user's own lock stays
+
+// Keymap (owner, 2026-12-17): German labels, targets, merge, Fn layer, held keys.
+assert(KeymapNames.physicalUsage("caret") == 0x35 && KeymapNames.physicalUsage("^") == 0x35)
+assert(KeymapNames.physicalUsage("acute") == 0x2E && KeymapNames.physicalUsage("sharp-s") == 0x2D)
+assert(KeymapNames.physicalUsage("plus") == 0x30 && KeymapNames.physicalUsage("less") == 0x64)
+assert(KeymapNames.physicalUsage("z") == 0x1C && KeymapNames.physicalUsage("y") == 0x1D)   // QWERTZ
+assert(KeymapNames.physicalUsage("1") == 0x1E && KeymapNames.physicalUsage("0") == 0x27)
+assert(KeymapNames.physicalUsage("hid:0x35") == 0x35 && KeymapNames.physicalUsage("hid:53") == 0x35)
+assert(KeymapNames.physicalUsage("f1") == 0x3A && KeymapNames.physicalUsage("f13") == 0x68)
+assert(KeymapNames.physicalUsage("nope") == nil && KeymapNames.physicalUsage("hid:0x100") == nil)
+assert(KeymapTable.target("escape") == .vk(0x1B) && KeymapTable.target("f12") == .vk(0x7B))
+assert(KeymapTable.target("f24") == .vk(0x87) && KeymapTable.target("vk:0x70") == .vk(0x70))
+assert(KeymapTable.target("none") == .nothing && KeymapTable.target("caret") == .vk(0xC0))
+assert(KeymapTable.target("bogus") == nil)
+assert(KeymapNames.scanCode(0x1B) == 0x01 && KeymapNames.scanCode(0x70) == 0x3B && KeymapNames.scanCode(0x79) == 0x44)
+assert(KeymapNames.scanCode(0x7A) == 0x57 && KeymapNames.scanCode(0x7B) == 0x58 && KeymapNames.scanCode(0x41) == 0x1E)
+assert(KeymapNames.label(0x35) == "caret" && KeymapNames.label(0x1E) == "1" && KeymapNames.windowsLabel(0x7A) == "f11")
+assert(KeymapTable.build(global: [:], game: [:]).isEmpty)
+assert(KeymapTable.build(global: ["vram-mb": "4096", "env.X": "1"], game: [:]).isEmpty)
+let km = KeymapTable.build(global: ["key.caret": "escape", "fn-toggle": "acute", "key.less": "f5"],
+                           game: ["key.less": "off", "key.hash": "bogus"])
+assert(km.plain[0x35] == .vk(0x1B) && km.plain[0x64] == nil)          // the game's off drops the global line
+assert(km.fnToggle == 0x2E && !km.fnHold && km.problems.count == 1)
+assert(km.fn[0x1E] == .vk(0x70) && km.fn[0x27] == .vk(0x79))          // default layer: 1 = F1, 0 = F10
+assert(km.fn[0x2D] == .vk(0x7A) && km.fn[0x30] == .vk(0x7B))          // ß = F11, + = F12
+assert(KeymapTable.build(global: ["fn-toggle": "acute", "fn.1": "f2"], game: [:]).fn == [0x1E: .vk(0x71)])
+assert(KeymapTable.build(global: ["key.caret": "escape"], game: ["keymap": "off"]).isEmpty)
+assert(KeymapTable.build(global: ["key.caret": "escape"], game: ["key.^": "tab"]).plain[0x35] == .vk(0x09))
+var ks = KeymapState()
+assert(ks.press(0x35, table: km, focused: true).0 == .key(0x1B))      // ^ -> Esc
+assert(ks.release(0x35, table: km) == .key(0x1B))
+assert(ks.press(0x1E, table: km, focused: true).0 == .key(0x31))      // 1 is 1 with the layer off
+assert(ks.press(0x2E, table: km, focused: true).0 == .fn(true))       // ´ turns the layer on, sends nothing
+assert(ks.release(0x2E, table: km) == .nothing)
+assert(ks.release(0x1E, table: km) == .key(0x31))                     // pressed before the switch: 1 comes up
+assert(ks.press(0x21, table: km, focused: true).0 == .key(0x73))      // 4 -> F4 (Alt+F4 with Alt held)
+assert(ks.press(0x2E, table: km, focused: true).0 == .fn(false))
+assert(ks.release(0x21, table: km) == .key(0x73))                     // still F4 after the layer went off
+assert(ks.press(0x2E, table: km, focused: false).0 == .nothing && !ks.fnOn)   // no focus: no switch
+assert(ks.release(0x2E, table: km) == .nothing)
+let hold = KeymapTable.build(global: ["fn-toggle": "acute", "fn-mode": "hold"], game: [:])
+var kh = KeymapState()
+assert(kh.press(0x2E, table: hold, focused: true).0 == .fn(true) && kh.release(0x2E, table: hold) == .fn(false))
+let dup = KeymapTable.build(global: ["key.caret": "escape", "key.less": "escape"], game: [:])
+var kd = KeymapState()
+_ = kd.press(0x35, table: dup, focused: true); _ = kd.press(0x64, table: dup, focused: true)
+assert(kd.release(0x35, table: dup) == .nothing && kd.release(0x64, table: dup) == .key(0x1B))   // Esc up once, last
+let swap = KeymapTable.build(global: ["keymap-iso-swap": "1", "key.caret": "escape"], game: [:])
+var kw = KeymapState()
+assert(kw.press(0x64, table: swap, focused: true).0 == .key(0x1B) && kw.release(0x64, table: swap) == .key(0x1B))
+assert(kw.press(0x35, table: swap, focused: true).0 == .key(0xE2))    // the swapped twin sends <>'s own key
 print("SWIFT-OK")
 '''
 

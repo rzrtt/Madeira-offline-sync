@@ -190,7 +190,7 @@ struct ItchGameArtwork: View {
                 ZStack {
                     Color(uiColor: .secondarySystemFill)
                     Image(systemName: "gamecontroller.fill").font(.largeTitle).foregroundStyle(.secondary)
-                    AsyncImage(url: item.cover) { image in
+                    CachedAsyncImage(url: item.cover) { image in
                         image.resizable().scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).clipped()
                     } placeholder: { Color.clear }
                 }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -535,7 +535,7 @@ struct ItchFindView: View {
         let inLibrary = itch.owned.first { $0.id == game.id }
         let free = (game.minPrice ?? 0) == 0
         return HStack(spacing: 12) {
-            AsyncImage(url: game.cover) { image in image.resizable().aspectRatio(contentMode: .fill) } placeholder: {
+            CachedAsyncImage(url: game.cover) { image in image.resizable().aspectRatio(contentMode: .fill) } placeholder: {
                 Color.secondary.opacity(0.15)
             }.frame(width: 63, height: 50).clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 3) {
