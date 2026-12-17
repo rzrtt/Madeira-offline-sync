@@ -77,6 +77,41 @@ OVERLAY = {
                 "kind": "int", "default": "10",
                 "note": "Default 10 ms between pasted characters. Range 1-100 ms; use a longer interval for games "
                         "that miss fast text input. Enforced at delivery as well as queueing. Restart the session after changing it."},
+    # The keymap (app/Madeira/HardwareInput.swift, KeymapTable): its key.* and fn.*
+    # lines name keys, so only these fixed settings are listed.
+    "keymap": {"category": "Windows, display & input", "title": "Own key layout (key.* and fn.* lines)",
+                "kind": "choice", "default": "on", "choices": [("", "On (default)"), ("off", "Off")],
+                "sources": ["app/Madeira/HardwareInput.swift"],
+                "note": "On by default: a line key.<key> = <Windows key> makes a physical key send another Windows "
+                        "key (key.caret = escape: the key left of 1 is Esc), and fn.<key> lines apply while the Fn "
+                        "layer is on (fn-toggle). Keys are named by their German label (caret, acute, sharp-s, plus, "
+                        "hash, less, ue, oe, ae, minus, y, z, 1 ...), the character on them (^, ´, ß) or hid:0x35; "
+                        "targets are escape, f1-f24, tab, enter, space, the arrows, vk:0x.. or none. A game's own "
+                        "config wins key by key, and key.<key> = off there drops a global line. Off in a game's own "
+                        "config: no remapping for that game. [keymap] lines in the log."},
+    "fn-toggle": {"category": "Windows, display & input", "title": "Fn layer key",
+                "kind": "text", "default": "", "sources": ["app/Madeira/HardwareInput.swift"],
+                "note": "Empty by default. A key (acute, caret, hid:0x2e ...) that switches the Fn layer on and off "
+                        "and never reaches Windows. While the layer is on, fn.<key> = <Windows key> lines apply; with "
+                        "no fn.* line at all, 1-0 send F1-F10, ß F11 and + F12. A small Fn badge shows while it is "
+                        "on. A game's own config can set it."},
+    "fn-mode": {"category": "Windows, display & input", "title": "Fn layer key mode",
+                "kind": "choice", "default": "toggle", "choices": [("", "Toggle (default)"), ("hold", "Only while held")],
+                "sources": ["app/Madeira/HardwareInput.swift"],
+                "note": "toggle: the Fn layer key turns the layer on and off. hold: the layer is on only while the "
+                        "key is held."},
+    "keymap-iso-swap": {"category": "Windows, display & input", "title": "Keyboard reports ^ and < swapped",
+                "kind": "bool", "default": "0", "sources": ["app/Madeira/HardwareInput.swift"],
+                "note": "Off by default. Some Apple ISO keyboards report the key left of 1 and the key next to the "
+                        "left Shift with each other's codes (HID 0x35 and 0x64). On swaps them back before anything "
+                        "else, for the keymap's names and for the keys' own Windows keys. The [keymap] press lines "
+                        "show which code a key sends."},
+    "keymap-log": {"category": "Windows, display & input", "title": "Keys named in the log",
+                "kind": "choice", "default": "", "choices": [("", "Remapped keys (default)"), ("all", "Every key")],
+                "sources": ["app/Madeira/HardwareInput.swift"],
+                "note": "Which presses [keymap] lines name: by default only remapped keys, the Fn layer key and the "
+                        "two ISO keys (0x35, 0x64), at most 64 a session. all: every key, at most 512 a session; a "
+                        "password typed in a game would be in the log too."},
     "env.MADEIRA_DOCK_STEAM_RUN": {"category": "Steam & Dock", "kind": "bool", "default": "1",
                 "note": "On by default: when a game in a Madeira Dock session asks Steam to start another game "
                         "(steam.exe with steam://run/<App ID>, as Black Ops II's campaign does for Zombies), "

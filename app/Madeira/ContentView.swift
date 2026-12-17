@@ -2825,6 +2825,8 @@ struct ContentView: View {
             } else {
                 _ = try? MadeiraConfig.applyGame(nil)   // no library game: no game's own lines
             }
+            // The keymap in force (madeira.cfg's and this game's key./fn. lines), for the log.
+            HardwareInput.keymapSessionStarted()
 
             // Step 1: Allocate JIT pool (BRK suspends entire process)
             // 128 MB was enough for cube but Thumper exhausts it (more PE

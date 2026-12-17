@@ -34,6 +34,61 @@ re-delivers held keys as repeated presses.
   Execute, Stop, Again, Undo, Cut, Copy, Paste and Find have no Windows virtual
   key and are not sent (the unmapped usage is logged).
 
+## Own key layout (keymap)
+
+A keyboard without Esc or an F-row (the iPad Magic Keyboard) can make its keys
+send other Windows keys. The lines go in `Documents/madeira.cfg` (every game)
+or in a game's own config (Game details › This game's config); a game's line
+wins for its key, as for every other key.
+
+```
+key.caret = escape      # the key left of 1 sends Esc
+fn-toggle = acute       # ´ switches the Fn layer on and off; Windows never sees it
+fn-mode = toggle        # or hold: the layer is on only while ´ is held
+fn.1 = f1               # while the layer is on ...
+fn.0 = f10
+fn.sharp-s = f11
+fn.plus = f12
+keymap = off            # in a game's own config: no remapping for that game
+key.caret = off         # in a game's own config: drop the global line for ^
+```
+
+- **Physical keys** are named by their German (ISO-DE) label: `caret` (^),
+  `acute` (´), `sharp-s` (ß), `plus`, `hash` (#), `less` (<>), `ue`, `oe`, `ae`,
+  `minus`, `comma`, `period`, `y` and `z` (QWERTZ), `1`-`0`, `escape`, `tab`,
+  `caps-lock`, `lshift`/`lctrl`/`lalt`/`lcmd` and their right twins, arrows and
+  the navigation keys; by the character printed on them (`^`, `´`, `ß`, `+`,
+  `#`, `<`, `ü`, `ö`, `ä`); or by their HID usage (`hid:0x35`).
+- **Targets** are Windows keys: `escape`, `f1`-`f24`, `tab`, `enter`, `space`,
+  `backspace`, `delete`, `insert`, `home`, `end`, `page-up`, `page-down`,
+  arrows, `lshift`/`lctrl`/`lalt`/`lwin` (and `r...`), `caps-lock`, letters
+  `a`-`z` and digits (the Windows keys of those names), `num0`-`num9`,
+  `vk:0x..`; another physical key's name (that key's own Windows key); or
+  `none` (the key does nothing).
+- **The Fn layer:** with `fn-toggle` and no `fn.*` line at all, the layer is
+  `1`-`0` = F1-F10, `ß` = F11 and `+` = F12. A small "Fn" badge shows over the
+  session while it is on. The key switches the layer only while the game has
+  keyboard focus, and starts each session off.
+- The keymap works on the raw `GCKeyboard` path, before any character
+  processing: a German dead key (^, ´) sends its target and never types text.
+  The scan code comes from the target's virtual key as for every key (Esc 0x01,
+  F1-F10 0x3B-0x44, F11 0x57, F12 0x58), so DirectInput and raw-input games see
+  the target. Modifiers stay separate keys: Alt + Fn layer + 4 is Alt+F4.
+- What a key sent when it went down is released when it comes up, also when
+  the Fn layer was switched in between; a target two held keys share comes up
+  with the last of them.
+- Without any `key.`/`fn-toggle`/`keymap-iso-swap` line the keyboard path is
+  exactly the one without a keymap.
+- `keymap-iso-swap = 1`: some Apple ISO keyboards report the key left of 1 and
+  the key next to the left Shift with each other's HID codes (0x35, 0x64); this
+  swaps them back before anything else.
+- **Logs:** at each session start `[keymap] active: key.caret=escape (global),
+  fn-toggle=acute (game) ...` (and `[keymap] ignored:` for a line that names no
+  key); while playing `[keymap] press hid=0x35 name=caret -> escape (sc 0x01)`
+  for remapped keys, the Fn layer key and the two ISO keys, at most 64 lines a
+  session. `keymap-log = all` names every key (at most 512 lines), so a
+  password typed in a game would be in the log too.
+
 ## Focus
 
 GameController reports the keyboard and mouse to the app whatever the user is
