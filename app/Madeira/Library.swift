@@ -1006,7 +1006,15 @@ final class LibraryModel: ObservableObject {
     @Published var current: UUID?
     @Published var activeEntry: LibraryEntry?
     @Published var menu = false
-    @Published var performance = false
+    /// The performance overlay (LibraryMetrics), a per-game switch: begin() takes the
+    /// entry's, the in-game menu changes it. Both are logged as [perf-overlay] lines.
+    @Published var performance = false {
+        didSet {
+            if oldValue != performance, current != nil, !launching {
+                LogStore.shared.log("[perf-overlay] switched \(performance ? "on" : "off") in the in-game menu")
+            }
+        }
+    }
     @Published var liveLogs = false
     @Published var fpsMode = 1
     /// The session's controller mode (LibraryEntry.controllerMode): "keys" or nil.
@@ -1744,6 +1752,11 @@ final class LibraryModel: ObservableObject {
         MainActor.assumeIsolated { InteractionFrameRate.shared.end() }   // a game owns the panel's rate (ProMotionIntent)
         if LibraryGridArm.enabled { NotificationCenter.default.post(name: LibraryGridArm.releaseMemory, object: nil) }
         activeEntry = entry; current = entry.id; menu = false; performance = entry.performance; liveLogs = entry.liveLogs
+        // The overlay is its own window above the game (ControlsWindow), whatever size the
+        // game's Wine windows have; whether it shows is this per-game switch.
+        LogStore.shared.log("[perf-overlay] performance=\(performance ? 1 : 0) fields=\(overlayFields.joined(separator: ","))"
+            + (remember ? (performance ? "" : " (off for this game: in-game menu > Performance overlay)")
+                        : " (Madeira Dock start without a library entry: not saved)"))
         LogStore.shared.setDisplayActive(entry.liveLogs)
         fpsMode = entry.fpsMode; sessionMessage = "Starting…"
         opacity = min(max(entry.controlOpacity ?? 0.7, 0.15), 1)
@@ -5653,7 +5666,19 @@ struct LibraryFloatingItem: View {
             }
         })
         .position(center)
-        .onAppear { record(rect) }.onChange(of: rect) { _, value in record(value) }
+        .onAppear {
+            record(rect)
+            // [perf-overlay]: where the overlay landed, once it has measured itself.
+            guard !isMenu else { return }
+            let view = viewport
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                let r = LibraryModel.shared.performanceRect
+                guard r != .zero else { return }
+                LogStore.shared.log(String(format: "[perf-overlay] shown at (%.0f,%.0f %.0fx%.0f pt) in a %.0fx%.0f pt view",
+                                           r.minX, r.minY, r.width, r.height, view.width, view.height))
+            }
+        }
+        .onChange(of: rect) { _, value in record(value) }
         .onDisappear { record(.zero) }
         .task(id: touched) {
             guard isMenu else { return }

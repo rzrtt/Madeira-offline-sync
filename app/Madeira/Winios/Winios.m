@@ -1870,6 +1870,36 @@ static void winios_sync_metal_hidden(NSNumber *key, CALayer *l) {
     winios_metal_hud_pick();
 }
 
+/* madeira-bcd: [metal-hud] main thread. A window's Metal layer that changes
+ * size after it was made (ETS2 draws its first frame into a 66x19 pt window,
+ * then MADEIRA_TINY_WINDOW_FIX sizes it to the screen; a game switching
+ * between fullscreen and windowed). Apple's Metal HUD is drawn per layer and
+ * follows the layer by itself; MADEIRA_METAL_HUD_MAIN's main layer is the
+ * largest shown one, so it is picked again. The library's performance overlay
+ * (LibraryMetrics) is a window of its own above the game and never follows
+ * Wine's windows. Logging and the pick only. */
+static void winios_metal_hud_follow(NSNumber *key) {
+    static NSMapTable<CAMetalLayer *, NSValue *> *sizes;
+    static unsigned said;
+    CAMetalLayer *ml = g_metal_layers[key];
+    if (!ml) return;
+    if (!sizes) sizes = [NSMapTable weakToStrongObjectsMapTable];
+    CGSize now = ml.frame.size;
+    NSValue *was = [sizes objectForKey:ml];
+    [sizes setObject:[NSValue valueWithCGSize:now] forKey:ml];
+    if (!was) return;
+    CGSize old = was.CGSizeValue;
+    if (fabs(old.width - now.width) < 1 && fabs(old.height - now.height) < 1) return;
+    if (said < 32) {
+        said++;
+        fprintf(stderr, "[metal-hud] hwnd=0x%llx relayout to %.0fx%.0f pt (was %.0fx%.0f pt), drawable %.0fx%.0f px\n",
+                key.unsignedLongLongValue, now.width, now.height, old.width, old.height,
+                ml.drawableSize.width, ml.drawableSize.height);
+        fflush(stderr);
+    }
+    winios_metal_hud_pick();
+}
+
 /* madeira-bcd: [swap-win] main thread, desktop sessions. The layers of a window
  * a swapchain presents into, logged when they change: the window layer's frame
  * and hidden state (a hidden window's Metal layer presents at
@@ -1933,6 +1963,7 @@ CAMetalLayer *winios_metal_layer_for_hwnd(void *hwnd) {
             fflush(stderr);
             winios_census_note_metal((HWND)hwnd);
             winios_metal_hud_pick();
+            winios_metal_hud_follow(key);   /* its first size, for the relayout line */
             winios_swap_layer_note(key, "metal layer created");
         }
         result = ml;
@@ -2008,6 +2039,7 @@ void winios_window_geometry(HWND hwnd, int x, int y, int w, int h,
         winios_apply_contents_rect(key, l);
         winios_place_metal_layer(key);
         [CATransaction commit];
+        winios_metal_hud_follow(key);
         winios_swap_layer_note(key, "parent moved");
         static unsigned n;
         if (++n <= 64 || (n % 128) == 0)
@@ -2048,6 +2080,7 @@ void winios_window_frame(HWND hwnd, int x, int y, int w, int h, int visible,
         winios_place_metal_layer(key);
         [CATransaction commit];
         winios_sync_metal_hidden(key, l);
+        winios_metal_hud_follow(key);
         winios_swap_layer_note(key, "window frame");
         winios_game_cursor_refresh();
     });
